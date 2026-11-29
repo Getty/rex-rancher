@@ -1,0 +1,24 @@
+---
+class: standard
+completed: 2026-11-29T12:56:04Z
+created: 2026-11-29T11:32:47Z
+id: 125
+priority: high
+started: 2026-11-29T12:56:04Z
+status: done
+tags:
+- windows
+- test
+title: 'Windows: secret-files.t expects slashes without an SSH connection; kubeconfig
+  tests check POSIX modes'
+updated: 2026-11-29T12:56:04Z
+---
+
+machoke, Strawberry 5.42.3.1, prerelease smoke of 0.005:
+
+- t/secret-files.t: Rex::Helper::File::Spec takes File::Spec::Win32 when Rex::is_ssh() is false, so get_tmp_file_name gives \etc\rancher\rke2\.rex.tmp.config.yaml in the test (no connection). In real use the commands go over SSH and the name has slashes. The test stands in for the SSH connection now.
+- t/kubeconfig-fetch.t, t/kubeconfig-save.t: stat reports 0666 for every writable file on Windows; chmod 0600 cannot narrow it. The mode checks skip on MSWin32.
+
+Reproduced by setting $^O = "MSWin32" after loading Rex (same five failures as machoke).
+
+2026-11-29 12:55 machoke 5.42.3.1 PASS (run 20261129-123727-2201164), machamp 5.14/5.44/5.44-thr PASS, local default/recommends/32int/ld/quadmath PASS. Commit d0166ff.
