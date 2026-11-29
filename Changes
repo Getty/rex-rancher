@@ -119,6 +119,10 @@ Revision history for Rex-Rancher
     return the derived address as node_ip.
   - The test suite passes without the recommended Rex::LibSSH:
     t/eg-lan-rexfile.t loads eg/lan.Rexfile with a stand-in for it.
+  - The tests pass on Windows: t/secret-files.t stands in for the SSH
+    connection it simulates, so Rex joins the remote paths with slashes, and
+    the file-mode checks of t/kubeconfig-fetch.t and t/kubeconfig-save.t
+    skip there, where no POSIX file modes exist.
 
 0.004     2026-10-21 22:35:28Z
   - Requires IO::K8s 1.111 and Kubernetes::REST 1.110; recommends Rex::GPU
