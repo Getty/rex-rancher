@@ -1357,6 +1357,9 @@ sub node_ip_from_route {
     return;
   }
   my $packed = inet_pton( $family, $src );
+  # Socket 1.94 (the one perl 5.14 ships) returns 16 bytes for AF_INET too,
+  # the last 12 uninitialised: only the address itself is looked at.
+  $packed = substr( $packed, 0, $family == AF_INET ? 4 : 16 ) if defined $packed;
   unless ( defined $packed && $packed =~ /[^\0]/
     && ( $family == AF_INET ? $packed !~ /\A\x7f/ : $packed ne ( "\0" x 15 ) . "\1" ) ) {
     Rex::Logger::info("node_ip_from_route: the route to $addr has the source address $src, "
