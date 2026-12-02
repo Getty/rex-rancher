@@ -1,8 +1,8 @@
 Revision history for Rex-Rancher
 
 {{$NEXT}}
-  - Requires IO::K8s 1.113 and Kubernetes::REST 1.113. Recommends
-    Rex::LibSSH 0.007.
+  - Requires IO::K8s 1.114 and Kubernetes::REST 1.114. Recommends
+    Rex::LibSSH 0.008.
   - New options node_ip and node_external_ip for install_server,
     install_agent, rancher_deploy_server and rancher_deploy_agent, written
     as node-ip / node-external-ip (a YAML list) to config.yaml on RKE2 and
@@ -84,7 +84,7 @@ Revision history for Rex-Rancher
     goes, nothing in /etc/cdi.
   - The documentation's links to functions point at their full headings, so
     podchecker and pod2html resolve them as MetaCPAN does.
-  - Recommends Rex::GPU 0.006, the first that sets up AMD GPUs
+  - Recommends Rex::GPU 0.007; 0.006 is the first that sets up AMD GPUs
     (Rex::GPU->amd_class).
   - deploy_nvidia_device_plugin and deploy_amd_device_plugin report the
     plugin ready only once its GPU resource is allocatable on a node; when
