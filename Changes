@@ -1,7 +1,7 @@
 Revision history for Rex-Rancher
 
 {{$NEXT}}
-  - Requires IO::K8s 1.114 and Kubernetes::REST 1.114. Recommends
+  - Requires IO::K8s 1.114 and Kubernetes::REST 1.115. Recommends
     Rex::LibSSH 0.008.
   - New options node_ip and node_external_ip for install_server,
     install_agent, rancher_deploy_server and rancher_deploy_agent, written

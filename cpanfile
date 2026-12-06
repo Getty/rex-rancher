@@ -3,7 +3,7 @@ requires 'HTTP::Tiny';
 requires 'IO::K8s', '1.114';
 requires 'IO::Socket::SSL';
 requires 'JSON::MaybeXS';
-requires 'Kubernetes::REST', '1.114';
+requires 'Kubernetes::REST', '1.115';
 requires 'Module::Runtime';
 requires 'Moo';
 requires 'namespace::autoclean';
