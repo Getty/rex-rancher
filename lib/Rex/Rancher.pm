@@ -28,11 +28,33 @@ use vars qw(@EXPORT);
   rancher_deploy_server
   rancher_deploy_agent
   rancher_scan_known_hosts
+  release_suffix
   wait_for_api
   untaint_node
   deploy_nvidia_device_plugin
   deploy_amd_device_plugin
 );
+
+=method release_suffix($version)
+
+  release_suffix('v1.30.4+rke2r1');  # 'rke2'
+  release_suffix('v1.30.4+k3s1');    # 'k3s'
+  release_suffix('v1.30.4');         # undef
+
+Pure: the Rancher Kubernetes distribution named by a complete Kubernetes
+release's terminal suffix. Returns C<'rke2'> for C<+rke2rN>, C<'k3s'> for
+C<+k3sN>, and C<undef> when the version has no suffix, a suffix that belongs
+to neither distribution, or is not a complete Kubernetes version. It does not
+validate version skew or the suffix revision.
+
+=cut
+
+sub release_suffix {
+  my ( $version ) = @_;
+  return unless defined $version
+    && $version =~ /\Av?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\+(rke2r\d+|k3s\d+)\z/;
+  return $1 =~ /\Arke2r/ ? 'rke2' : 'k3s';
+}
 
 =method rancher_deploy_server(%opts)
 

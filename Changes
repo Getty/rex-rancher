@@ -1,6 +1,8 @@
 Revision history for Rex-Rancher
 
 {{$NEXT}}
+  - New release_suffix names the RKE2/K3s distribution a complete Kubernetes
+    version's release suffix belongs to, or none.
   - Requires IO::K8s 1.114 and Kubernetes::REST 1.115. Recommends
     Rex::LibSSH 0.008.
   - New options node_ip and node_external_ip for install_server,
