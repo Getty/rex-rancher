@@ -1,0 +1,33 @@
+---
+claimed_at: 2026-12-13T00:55:58Z
+claimed_by: k123-release-suffix
+class: standard
+completed: 2026-12-13T00:56:04Z
+created: 2026-11-08T01:09:19Z
+id: 123
+priority: low
+started: 2026-12-12T23:21:47Z
+status: done
+tags:
+- api
+- versions
+title: 'release_suffix: say whether a Kubernetes version suffix belongs to rke2 or
+  k3s'
+updated: 2026-12-13T00:56:04Z
+---
+
+From kubernetes-ocp k376 (2026-11-06). OCP validate() now refuses the suffix of the other distribution: +k3sN under rke2 and +rke2rN under k3s; a version without a suffix stays valid. General RKE2/K3s rules belong in Rex::Rancher.
+
+Maintainer decision (Getty, 2026-11-08, hub decision page): Rex::Rancher gets a public function release_suffix that names the distribution a version suffix belongs to (or none), documented and tested; OCP then uses it instead of its own pattern. Build after the release.
+
+2026-12-12 21:35 Started k123: will inspect release_suffix exports, callers, and tests; then add a focused failing public-API test before any implementation change.
+
+2026-12-12 21:50 Found no existing release_suffix implementation, export, or in-repository caller. Added a public, pure Rex::Rancher helper and focused coverage for RKE2, K3s, no suffix, unrelated suffix, and non-version input; the new test first failed with undefined release_suffix, then passed.
+
+2026-12-12 22:00 Done: exported and precisely documented pure release_suffix, returning rke2 for +rke2rN, k3s for +k3sN, otherwise undef. Added t/release-suffix.t; it first failed as expected (undefined release_suffix), then passed. Verified prove -lv t/release-suffix.t and prove -lr t/ (both pass). No remote-host or pipeline operation changed; live deployment remains unverified. Release-manager Changes entry proposed: Added release_suffix, identifying RKE2/K3s release suffixes or no distribution.
+
+2026-12-12 23:21 Committed as 398d22b1e2647affd782f45e0fe9c18c142775cc: public release_suffix exported, documented, and covered. Verified regression RED/GREEN, prove -lr t/, dzil build, dzil test, and fleet-housecheck.
+
+Finales Landen blockiert: Frisches dzil test überspringt release-changes_has_content.t; fleet-housecheck endet mit 52 Fehlern in anderen Fleet-Repositories. Kein Push erfolgt.
+
+2026-12-13 00:55 Landed in 398d22b1e2647affd782f45e0fe9c18c142775cc; verified prove -lr t/ (1849 tests) and dzil test (1861 tests; release_changes release-only skip).
