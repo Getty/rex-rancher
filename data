@@ -1,0 +1,39 @@
+---
+claimed_at: 2026-12-15T03:46:21Z
+claimed_by: rex-rancher-release-manager
+class: standard
+completed: 2026-12-15T03:46:21Z
+created: 2026-12-15T02:18:54Z
+id: 128
+priority: medium
+started: 2026-12-15T03:07:10Z
+status: done
+tags:
+- server
+- etcd
+- backup
+- escalated-from:kubernetes-ocp#484
+title: 'etcd restore primitives: stop all, cluster-reset from a snapshot file, wipe
+  a peer''s db, install without start'
+updated: 2026-12-15T03:46:29Z
+---
+
+WHY: OCP (kubernetes-ocp k484) adds ocp restore FILE: a cluster goes back to an etcd snapshot, in place or onto fresh machines. The procedure is generic RKE2/K3s operation and belongs here; OCP keeps the orchestration (cluster lock, robocop pause, which host is first).
+
+VERIFIED PROCEDURE (OCP infra lane 2026-12-09, rke2/k3s docs)
+- Stop the server service on ALL servers (k3s: k3s-killall.sh).
+- On the first server: DIST server --cluster-reset --cluster-reset-restore-path=FILE, wait for the membership-reset line, then start the service. A reset-flag file blocks a second reset until a normal start. With etcd-s3 configured a local file needs --etcd-s3=false.
+- On every other server: remove /var/lib/rancher/DIST/server/db/, start; they rejoin.
+- Onto new hosts: the same, but the server must be installed without being started first, and needs the ORIGINAL join token (another token: the server does not start); same or higher minor.
+
+WANT: functions for stop (incl. killall on k3s), cluster-reset with restore path (bounded wait on the success line, clear error otherwise), peer db wipe, and install_server without starting the service. Upload of the snapshot file to the host is the caller's (or a small helper here).
+
+DONE WHEN: t/ with a fake host per step on both distributions; POD with the order of the steps; released to CPAN so OCP can pin it.
+
+2026-12-15 03:36 Implemented (uncommitted, worktree etcd-k126-k128). Server: install_server(start => 0) (K3s INSTALL_K3S_SKIP_ENABLE; refuses a running service in preflight_server), start_server, stop_server (rke2-killall.sh/k3s-killall.sh on both: rke2-server.service KillMode=process leaves etcd/apiserver shims; dies unless inactive; killall exit swallowed, warns). Etcd: upload_etcd_snapshot (base64 chunks into 0600 temp, default 64 KiB, max 90 KiB for MAX_ARG_STRLEN, sha256 check, mv -T), reset_etcd_cluster (timeout -k 60 N DIST server --cluster-reset --cluster-reset-restore-path=P --etcd-s3=false, success line decides), wipe_etcd_db (mv to server/db.before-reset-UNIXTS, backup => 0 rm -rf). rancher_deploy_server dies on start => 0. New Distribution methods data_dir, killall_script, server_db_dir, service_state, service_running. Restore section in Etcd POD. prove -lr t/ green (54 files, 1928 tests), dzil build clean. Not run live. Open for the dispatcher: reset-flag refusal is unreachable with a restore path per K3s source (kept defensively); wipe_etcd_db does not refuse a K3s SQLite server; whether a first K3s server needs cluster_init => 1 on new hosts is unverified. New files t/etcd-restore.t, t/server-restore.t need git add.
+
+ready for review
+
+2026-12-15 03:37 Review follow-up: wipe_etcd_db now refuses a server/db that is not an etcd member's (K3s on SQLite: datastore sqlite; or no etcd/ in it, e.g. external datastore) before touching anything; no server/db still logs and returns undef. Tests first (red), then code, POD and Changes. New tests git add -N.
+
+2026-12-15 03:46 Committed as 68f6673. Full suite green on this tree (prove -lr t/: Files=54, Tests=1930). Not run live: the whole restore sequence needs a run through kubernetes-ocp.
