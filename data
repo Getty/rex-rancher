@@ -1,0 +1,26 @@
+---
+class: standard
+created: 2026-12-15T02:21:09Z
+id: 129
+priority: low
+status: backlog
+tags:
+- server
+- cilium
+- security
+- escalated-from:kubernetes-ocp#455
+title: 'install_server: bind-address / advertise-address, and Cilium''s k8sServiceHost
+  on that address'
+updated: 2026-12-15T02:21:09Z
+---
+
+WHY: OCP (kubernetes-ocp k455) wants, on Hetzner with address: private, the rke2/k3s API server (6443) and supervisor (9345) bound to the private address, as a second layer behind the Hetzner firewall. Blocker found there: install_server has no bind-address / advertise-address option, and on rke2 Cilium is pointed at 127.0.0.1:6443 (cilium_helm_defaults), which stops working once the API server no longer listens on loopback.
+
+WANT
+- install_server(bind_address => IP, advertise_address => IP) written into config.yaml (checked like node_ip).
+- Cilium (install_cilium / cilium_helm_defaults) uses that address as k8sServiceHost when bind_address is set, on rke2 and k3s.
+- Joins (server and agent) keep working: the agent/server URL the caller gives is unaffected, but document what must point where.
+
+Priority low: maintainer decision 2026-11-20 "function before security"; the OCP card is backlog and must be checked in the lab before it is switched on.
+
+DONE WHEN: t/ for the config keys and the Cilium values on both distributions; POD; released to CPAN.
