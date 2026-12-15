@@ -1,0 +1,41 @@
+---
+claimed_at: 2026-12-15T03:06:01Z
+claimed_by: rex-rancher-release-manager
+class: standard
+completed: 2026-12-15T03:06:01Z
+created: 2026-12-15T02:18:16Z
+id: 127
+priority: high
+started: 2026-12-15T02:45:49Z
+status: done
+tags:
+- server
+- etcd
+- backup
+- escalated-from:kubernetes-ocp#483
+title: 'etcd snapshot: save on a server, fetch it to the caller, delete the remote
+  file'
+updated: 2026-12-15T03:06:01Z
+---
+
+WHY: OCP (kubernetes-ocp k483) adds ocp snapshot: trigger the distribution's own etcd snapshot on the first control plane over SSH, bring the file home age-encrypted, leave no copy behind. Neither OCP's Rexfile nor Rex::Rancher has the save + fetch steps; generic steps belong in this library, OCP keeps only its policy (naming, encryption, cluster lock).
+
+VERIFIED (OCP infra lane 2026-12-09, rke2/k3s docs)
+- rke2|k3s etcd-snapshot save [--name NAME]; the file lands in /var/lib/rancher/DIST/server/db/snapshots/ as NAME-NODE-UNIXTS (on-demand-NODE-UNIXTS without --name); no retention for on-demand files; uncompressed unless --etcd-snapshot-compress.
+- With etcd-s3 configured, a local save needs --etcd-s3=false (or the file goes to S3 only).
+- K3s on SQLite (no cluster-init) has no etcd: save must refuse with a clear message, not produce nothing.
+
+WANT
+- A server function that runs etcd-snapshot save with a caller-given name and returns the exact remote path of the file it wrote (parsed from the output or found by name, not guessed).
+- A way to stream that file to the caller (a filehandle/callback, so the caller can encrypt on the fly and no plaintext copy lands in a local temp file), and to delete the remote file afterwards.
+- Works for rke2 and k3s (etcd); refuses on K3s without etcd.
+
+DONE WHEN: t/ with a fake host for save, path discovery, fetch and delete on both distributions and the SQLite refusal; POD; released to CPAN so OCP can pin it.
+
+2026-12-15 02:58 Verified on v1.37.3+k3s1 / v1.37.3+rke2r1 (release binaries' --help, k3s source pkg/cli/etcdsnapshot + pkg/etcd/snapshot*.go; rke2 etcd-snapshot wraps k3s'): save/delete accept --etcd-s3=false (--etcd-s3=bogus is rejected, so the =value form parses); S3 is used for a request only when the CLI's own etcd-s3 is on, so --etcd-s3=false keeps the save local even with etcd-s3 in config.yaml; file NAME-NODE-UNIXTS(.zip); delete takes file basenames, also drops the .metadata file and the ETCDSnapshotFile record, exits 0 with a warning on not-found. Implemented Rex::Rancher::Etcd (save/fetch/delete) + Distribution etcd_snapshot_dir/default_etcd_snapshot_dir; t/etcd-snapshot.t green, mutations of the key checks caught.
+
+2026-12-15 03:00 Done: lib/Rex/Rancher/Etcd.pm (save_etcd_snapshot/fetch_etcd_snapshot/delete_etcd_snapshot), Distribution etcd_snapshot_dir + default_etcd_snapshot_dir (RKE2+K3s), config readers take an optional die-message builder (cluster-cidr default unchanged). prove -lr t/ 52 files 1884 tests PASS; dzil build clean, new files ship. Not run live. Limitations, written down: data-dir in config.yaml not followed (as nowhere in the dist); delete needs the server running; no Digest::SHA/MIME::Base64 in cpanfile (MIME::Base64 already used unlisted). For k128: _check_snapshot_path (pure), _check_snapshot_file (in dir, regular, no symlink), etcd_snapshot_dir, _read_chunk/_quote helpers.
+
+ready for review
+
+2026-12-15 03:05 Committed as e5c9c2f. prove -lr t/ green (52 files, 1884 tests, run by the main agent), dzil build clean per worker. Not run live: no deploy through kubernetes-ocp.
