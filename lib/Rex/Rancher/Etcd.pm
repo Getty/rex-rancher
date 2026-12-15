@@ -1,4 +1,4 @@
-# ABSTRACT: Save an RKE2/K3s etcd snapshot on a server, stream it home, delete it there
+# ABSTRACT: Save, fetch and delete RKE2/K3s etcd snapshots, and restore one into a cluster
 
 package Rex::Rancher::Etcd;
 our $VERSION = '0.005';
@@ -6,7 +6,7 @@ use v5.14.4;
 use warnings;
 
 use Digest::SHA ();
-use MIME::Base64 qw( decode_base64 );
+use MIME::Base64 qw( decode_base64 encode_base64 );
 use Rex::Commands::Run ();
 use Rex::Logger ();
 use Rex::Rancher::Distribution;
@@ -21,6 +21,9 @@ use vars qw(@EXPORT);
   save_etcd_snapshot
   fetch_etcd_snapshot
   delete_etcd_snapshot
+  upload_etcd_snapshot
+  reset_etcd_cluster
+  wipe_etcd_db
 );
 
 # k127 (kubernetes-ocp k483). The distribution's own etcd-snapshot does the
@@ -44,6 +47,34 @@ use constant SNAPSHOT_FILE => qr/\A[A-Za-z0-9][A-Za-z0-9._-]*\z/;
 use constant DEFAULT_CHUNK_SIZE => 1024 * 1024;
 use constant MIN_CHUNK_SIZE     => 1024;
 use constant MAX_CHUNK_SIZE     => 16 * 1024 * 1024;
+
+# Upload (k128): one chunk is one command line, base64 in it, and the whole
+# line is the one argument of the remote `sh -c`, which Linux caps at
+# MAX_ARG_STRLEN (32 pages: 131072 bytes with its NUL at 4 KiB pages). 90
+# KiB raw is 120 KiB of base64, which leaves room for the paths, Rex's
+# LC_ALL/PATH prefix and a sudo wrapper. Not an execve argument itself:
+# printf is a builtin of sh.
+use constant UPLOAD_DEFAULT_CHUNK_SIZE => 64 * 1024;
+use constant UPLOAD_MAX_CHUNK_SIZE     => 90 * 1024;
+
+# The temporary file next to the target adds 21 characters; 255 is the
+# file name limit of every Linux file system.
+use constant UPLOAD_NAME_MAX => 200;
+
+# What `timeout` exits with when it stopped the command: 124 after the TERM,
+# 137 (128 + KILL) when the command outlived the -k grace too.
+use constant RESET_KILL_AFTER => 60;
+use constant DEFAULT_RESET_TIMEOUT => 600;
+
+# K3s' pkg/etcd/etcd.go Reset() hands this to signals.RequestShutdown once the
+# snapshot is restored and the membership reset, which logs it; RKE2 runs
+# the same code. The process then exits 0.
+use constant RESET_DONE => qr/Managed etcd cluster membership has been reset, restart without --cluster-reset flag now/;
+# K3s' pkg/cluster/managed.go, for --cluster-reset without a restore path
+# while server/db/reset-flag is there. Not reached with a restore path in
+# the v1.30.0, v1.32.0, v1.34.1 and v1.37.3 sources; kept for a release that
+# checks it there too.
+use constant RESET_FLAG => qr/Managed etcd cluster membership was previously reset/;
 
 =head1 FUNCTIONS
 
@@ -286,7 +317,350 @@ sub delete_etcd_snapshot {
   return 1;
 }
 
-#### Helpers -- k128 (restore) builds on these.
+=method upload_etcd_snapshot(%opts)
+
+  open my $fh, '<:raw', 'ocp-20261215.db' or die $!;
+  my $up = upload_etcd_snapshot(
+    distribution => 'k3s',
+    name         => 'ocp-20261215-cp1-1765756800',
+    from         => $fh,                    # or sub { $decrypt->next }
+    sha256       => $got->{sha256},         # what fetch_etcd_snapshot returned
+  );
+  # { path => '/var/lib/rancher/k3s/server/db/snapshots/ocp-20261215-cp1-1765756800',
+  #   size => 73748512, sha256 => '9f86d081...' }
+
+The counterpart of L<fetch_etcd_snapshot|/"fetch_etcd_snapshot(%opts)">:
+put a snapshot file from the caller onto the host, without SFTP or C<scp>,
+into the snapshot directory, for
+L<reset_etcd_cluster|/"reset_etcd_cluster(%opts)">. The bytes go over the
+exec channel in chunks, each as base64 on one command line into
+C<base64 -d E<gt>E<gt>>, appended to a temporary file next to the target
+(C<.NAME.upload-HEX>) that is created C<0600> (C<umask 077>) and never
+replaces an existing file. Then the host's C<sha256sum> of it must equal
+the SHA-256 of all bytes sent, and C<sha256>, if given, too; only then is
+it renamed to C<NAME> (C<mv -T>, the same directory). On any failure the
+temporary file is removed and nothing is at C<NAME>. Returns a hashref with
+the C<path> on the host, the C<size> in bytes and the C<sha256> (hex).
+
+It does not need a running server: it is meant for a stopped one. The
+snapshot directory is L<Rex::Rancher::Distribution/etcd_snapshot_dir>
+(C<etcd-snapshot-dir> from C<config.yaml> and its drop-ins, else the
+default); the default one is created when it is not there yet
+(C</var/lib/rancher/rke2/server/db/snapshots> /
+C</var/lib/rancher/k3s/server/db/snapshots>, the missing directories below
+the data directory C<0700>, as RKE2 and K3s create it), a configured one
+must exist, as RKE2 and K3s require. A running server lists every regular
+file in that directory as a local snapshot, the temporary file included
+while it is there.
+
+Options:
+
+=over
+
+=item C<distribution>
+
+C<rke2> (default) or C<k3s>.
+
+=item C<name>
+
+Required. The file name on the host: 1 to 200 characters of C<A-Z>,
+C<a-z>, C<0-9>, C<.>, C<_> and C<->, starting with a letter or digit, as
+the snapshot files RKE2 and K3s write. A file of that name (or a symlink)
+already there is refused.
+
+=item C<from>
+
+Required. An open filehandle as a reference (C<$fh>, an L<IO::Handle>),
+read until its end (its C<binmode> is the caller's business; a failing read
+dies), or a code ref, called for the next bytes until it returns C<undef>
+or an empty string; one that dies stops the upload with its error. Pieces
+of any size are re-cut into C<chunk_size> chunks. Bytes only: a character
+above C<0xFF> dies. A source that delivers nothing dies.
+
+=item C<sha256>
+
+The SHA-256 (64 hex digits, either case) the bytes must have, for instance
+what L<fetch_etcd_snapshot|/"fetch_etcd_snapshot(%opts)"> returned when the
+snapshot was taken. Without it, only the host's copy is checked against
+what was sent.
+
+=item C<chunk_size>
+
+Bytes per command line: an integer from 1024 to 92160 (90 KiB), default
+65536 (64 KiB). The upper limit keeps one command line (120 KiB of base64
+at 90 KiB) under Linux' limit for the one argument of the remote shell,
+128 KiB (C<MAX_ARG_STRLEN>); a 100 MB snapshot is about 1600 round trips
+at the default.
+
+=back
+
+Dies, before the host is touched, on an unknown C<distribution>, a missing
+or invalid C<name>, a C<from> that is neither an open filehandle nor a code
+ref, an invalid C<chunk_size> or C<sha256>. Then, before anything is
+written, when the snapshot directory cannot be determined, a configured
+one is not there, or a file C<NAME> is. While uploading, when the temporary
+file cannot be created, an append fails on the host (the message carries
+its output), the source fails or delivers nothing, the sums differ or the
+rename fails; the temporary file is removed then. With Rex's debug logging
+on, Rex logs each command line, base64 included.
+
+Not run live through Rex::Rancher yet; the offline tests fake the host.
+
+=cut
+
+sub upload_etcd_snapshot {
+  my ( %opts ) = @_;
+  my $dist   = Rex::Rancher::Distribution->new_for($opts{distribution});
+  my $name   = _check_upload_name($opts{name});
+  my $source = _source($opts{from});
+  my $chunk  = _check_chunk_size($opts{chunk_size}, UPLOAD_DEFAULT_CHUNK_SIZE, UPLOAD_MAX_CHUNK_SIZE);
+  my $given  = _check_sha256($opts{sha256});
+
+  my $dir    = _upload_dir($dist);
+  my $target = $dir.'/'.$name;
+  die 'The etcd snapshot '.$target.' is already there: upload under another name, or remove it'
+    . ' first. Nothing was uploaded.'."\n" if _exists($target);
+
+  # 0600 from the moment it exists; set -C: never someone else's file.
+  my $tmp = $dir.'/.'.$name.'.upload-'.sprintf('%04x%08x', $$ & 0xffff, int rand 0xffffffff);
+  my $out = Rex::Commands::Run::run('umask 077 && set -C && : > '._quote($tmp), auto_die => 0);
+  die 'Could not create '.$tmp.' (exited '.( $? >> 8 ).'). Nothing was uploaded:'."\n"._tail($out)
+    unless $? == 0;
+
+  Rex::Logger::info('Uploading etcd snapshot '.$name.' to '.$dir);
+  my $done = eval {
+    my $sha  = Digest::SHA->new(256);
+    my ( $buf, $size, $n, $end ) = ( '', 0, 0, 0 );
+    while ( 1 ) {
+      while ( !$end && length $buf < $chunk ) {
+        my $piece = $source->();
+        if ( !defined $piece || !length $piece ) { $end = 1; last }
+        die 'upload_etcd_snapshot: from delivered characters, not bytes (wide character)'."\n"
+          if $piece =~ /[^\x00-\xFF]/;
+        $buf .= $piece;
+      }
+      last unless length $buf;
+      my $bytes = substr $buf, 0, $chunk, '';
+      $sha->add($bytes);
+      _append_chunk($bytes, $tmp, $n++);
+      $size += length $bytes;
+    }
+    die 'Nothing to upload: from delivered no bytes'."\n" unless $size;
+    my $sent = $sha->hexdigest;
+    my $have = _remote_sha256($tmp);
+    die 'The sha256 of '.$tmp.' on the host ('.$have.') is not the one of what was sent ('.$sent
+      . ')'."\n" unless $have eq $sent;
+    die 'The sha256 of what from delivered ('.$sent.') is not the sha256 given ('.$given.'):'
+      . ' it is not the snapshot expected'."\n" if defined $given && $given ne $sent;
+    $out = Rex::Commands::Run::run('mv -T -- '._quote($tmp).' '._quote($target), auto_die => 0);
+    die 'Could not move '.$tmp.' to '.$target.' (exited '.( $? >> 8 ).'):'."\n"._tail($out)
+      unless $? == 0;
+    { path => $target, size => $size, sha256 => $sent };
+  };
+  unless ( $done ) {
+    my $err = $@ || 'Unknown error'."\n";
+    Rex::Commands::Run::run('rm -f -- '._quote($tmp), auto_die => 0);
+    my $removed = $? == 0 ? 'Removed '.$tmp : 'Could not remove '.$tmp.', remove it by hand';
+    chomp $err;
+    die $err."\n".$removed.'; nothing was uploaded to '.$target.'.'."\n";
+  }
+
+  Rex::Logger::info('Uploaded etcd snapshot '.$target.' ('.$done->{size}.' bytes), sha256 '
+    . $done->{sha256});
+  return $done;
+}
+
+=method reset_etcd_cluster(%opts)
+
+  reset_etcd_cluster(distribution => 'rke2', path => $up->{path});
+
+Restore a snapshot into the server on the host and make it the only member
+of a new etcd cluster: RKE2's and K3s' own cluster reset,
+
+  timeout -k 60 TIMEOUT rke2 server --cluster-reset \
+    --cluster-reset-restore-path=PATH --etcd-s3=false
+
+(C<k3s server ...> on K3s) in the foreground, which reads C<config.yaml>,
+restores the snapshot, resets the membership and exits. C<--etcd-s3=false>:
+the file is local even when C<config.yaml> configures S3. Success is the
+line it logs when done, "Managed etcd cluster membership has been reset,
+restart without --cluster-reset flag now"; the exit status alone does not
+count. Returns C<1>. The service is not started:
+L<Rex::Rancher::Server/start_server> is the next step, see L</Restore>.
+
+The server's service must be stopped
+(L<Rex::Rancher::Server/stop_server>). The C<config.yaml> on the host must
+not have C<server> (RKE2 and K3s refuse a cluster reset of a server that
+joins another) and must hold the token the snapshot's cluster was set up
+with (its data is encrypted with it).
+
+Options:
+
+=over
+
+=item C<distribution>
+
+C<rke2> (default) or C<k3s>.
+
+=item C<path>
+
+Required. The snapshot file on the host, as
+L<upload_etcd_snapshot|/"upload_etcd_snapshot(%opts)"> or
+L<save_etcd_snapshot|/"save_etcd_snapshot(%opts)"> return it: a regular
+file, not a symlink, directly in the snapshot directory, as for
+L<fetch_etcd_snapshot|/"fetch_etcd_snapshot(%opts)">.
+
+=item C<timeout>
+
+Seconds the reset may take, a positive integer, default C<600>; then it is
+sent C<TERM>, and C<KILL> 60 seconds later.
+
+=back
+
+Dies, before the host is touched, on an unknown C<distribution>, a C<path>
+that is not absolute, has a C<.> or C<..> component or another file name,
+and an invalid C<timeout>. Then, before the reset runs, when the service is
+running (C<active>, C<activating>, C<deactivating>, C<reloading>), naming
+C<stop_server>, and on what
+L<fetch_etcd_snapshot|/"fetch_etcd_snapshot(%opts)"> refuses a C<path> for.
+After it, with the last lines of its output, when it timed out (naming the
+timeout), when its output has no success line, and when it refuses because
+of an earlier reset's C<server/db/reset-flag> (the K3s sources of v1.30.0,
+v1.32.0, v1.34.1 and v1.37.3 check it only without a restore path; the
+message says to start the service normally first). A success line with a non-zero exit only warns.
+
+Not run live through Rex::Rancher yet; the offline tests fake the host.
+
+=cut
+
+sub reset_etcd_cluster {
+  my ( %opts ) = @_;
+  my $dist    = Rex::Rancher::Distribution->new_for($opts{distribution});
+  my $path    = _check_snapshot_path($opts{path});
+  my $timeout = _check_timeout($opts{timeout});
+
+  _require_stopped($dist, 'reset_etcd_cluster');
+  _check_snapshot_file($dist, $path);
+
+  my $bin = $dist->binary;
+  Rex::Logger::info('Resetting the etcd cluster of the '.$dist->label.' server on this host from '
+    . $path.' (at most '.$timeout.' s)...');
+  my $out = Rex::Commands::Run::run('timeout -k '.RESET_KILL_AFTER.' '.$timeout.' '.$bin
+    . ' server --cluster-reset --cluster-reset-restore-path='._quote($path).' --etcd-s3=false 2>&1',
+    auto_die => 0);
+  my $exit = $? >> 8;
+  $out //= '';
+
+  if ( $out =~ RESET_DONE ) {
+    Rex::Logger::info($bin.' server --cluster-reset logged its success line but exited '.$exit.':'
+      . "\n"._tail($out), 'warn') if $exit;
+    Rex::Logger::info('The etcd cluster is reset to '.$path.': start the server (start_server),'
+      . ' then wipe_etcd_db and start_server on every other server');
+    return 1;
+  }
+  die $bin.' server --cluster-reset did not finish within '.$timeout.' s (timeout, exited '.$exit
+    . '). The server is stopped; the data in '.$dist->server_db_dir.' may be half restored: run'
+    . ' reset_etcd_cluster again, with a longer timeout:'."\n"._tail($out)
+    if $exit == 124 || $exit == 137;
+  die $bin.' server --cluster-reset refused: this server was reset before and has not been started'
+    . ' since. Start it normally first (start_server), or remove '.$dist->server_db_dir
+    . '/reset-flag, then reset again:'."\n"._tail($out) if $out =~ RESET_FLAG;
+  die $bin.' server --cluster-reset exited '.$exit.' without reporting a reset; the etcd cluster'
+    . ' is not restored:'."\n"._tail($out);
+}
+
+=method wipe_etcd_db(%opts)
+
+  my $moved = wipe_etcd_db(distribution => 'rke2');
+  # /var/lib/rancher/rke2/server/db.before-reset-1765756800
+
+Clear the datastore of a server so it rejoins a restored cluster as a new
+member: its C<server/db> (C</var/lib/rancher/rke2/server/db> /
+C</var/lib/rancher/k3s/server/db>, which holds etcd's data, the default
+snapshot directory and the reset flag) is moved aside to
+C<server/db.before-reset-UNIXTS> (the time on this machine) and that path
+returned. RKE2's and K3s' restore procedure removes it on every server but
+the restored one; this keeps it by default, so a mistaken wipe can be
+undone, until the caller removes it. With C<backup =E<gt> 0> it is removed
+(C<rm -rf> of exactly that directory) and C<undef> returned: that it is
+kept by default is a decision of Rex::Rancher's (for kubernetes-ocp),
+not RKE2's or K3s'. No C<server/db> on the host returns C<undef> with a log
+line. Only an embedded etcd member's C<server/db> is touched
+(L<Rex::Rancher::Distribution/datastore>: C<etcd>, its C<etcd/> there): a K3s
+server on SQLite (C<server/db/state.db>, the cluster's only copy) and a
+C<server/db> without C<etcd/> (an external datastore, or something else)
+are refused. Snapshots in the default snapshot directory go along with it: move
+any still needed out of the way first.
+
+The server's service must be stopped
+(L<Rex::Rancher::Server/stop_server>). Start it with
+L<Rex::Rancher::Server/start_server> afterwards, see L</Restore>.
+
+Options:
+
+=over
+
+=item C<distribution>
+
+C<rke2> (default) or C<k3s>.
+
+=item C<backup>
+
+C<1> (default): move C<server/db> aside. C<0>: remove it.
+
+=back
+
+Dies on an unknown C<distribution> before the host is touched; when the
+service is running (C<active>, C<activating>, C<deactivating>,
+C<reloading>), naming C<stop_server>; when C<server/db> is not an etcd
+member's (K3s on SQLite, no C<etcd/> in it); when the backup path is
+already there (a second wipe within the same second); and when the move or
+removal fails. Nothing is changed in any of these cases but the last: a
+removal that fails part way may have removed part of C<server/db>.
+
+Not run live through Rex::Rancher yet; the offline tests fake the host.
+
+=cut
+
+sub wipe_etcd_db {
+  my ( %opts ) = @_;
+  my $dist   = Rex::Rancher::Distribution->new_for($opts{distribution});
+  my $backup = exists $opts{backup} ? $opts{backup} : 1;
+
+  _require_stopped($dist, 'wipe_etcd_db');
+  my $db = $dist->server_db_dir;
+  unless ( _exists($db) ) {
+    Rex::Logger::info('No '.$db.' on this host: nothing to wipe');
+    return undef;
+  }
+  # Only an etcd member's: on K3s without cluster-init server/db holds the
+  # SQLite datastore, the cluster's only copy.
+  my $datastore = $dist->datastore // '';
+  die 'The '.$dist->name.' server on this host runs on SQLite ('.$dist->sqlite_db.'): '.$db
+    . ' holds its only datastore, and wipe_etcd_db is for the servers of a cluster on embedded'
+    . ' etcd. Nothing was changed.'."\n" if $datastore eq 'sqlite';
+  die $db.' on this host holds no embedded etcd ('.$dist->etcd_dir.' is not there), so it is not'
+    . ' an etcd member\'s datastore and wipe_etcd_db leaves it alone. Nothing was changed.'."\n"
+    unless $datastore eq 'etcd';
+
+  unless ( $backup ) {
+    Rex::Logger::info('Removing '.$db);
+    my $out = Rex::Commands::Run::run('rm -rf -- '._quote($db), auto_die => 0);
+    die 'Could not remove '.$db.' (exited '.( $? >> 8 ).'):'."\n"._tail($out) unless $? == 0;
+    return undef;
+  }
+
+  my $to = $db.'.before-reset-'._now();
+  die $to.' is already there: wipe_etcd_db ran within the same second before. '.$db
+    . ' is unchanged.'."\n" if _exists($to);
+  Rex::Logger::info('Moving '.$db.' to '.$to);
+  my $out = Rex::Commands::Run::run('mv -T -- '._quote($db).' '._quote($to), auto_die => 0);
+  die 'Could not move '.$db.' to '.$to.' (exited '.( $? >> 8 ).'):'."\n"._tail($out)
+    unless $? == 0;
+  return $to;
+}
+
+#### Helpers
 
 sub _check_snapshot_name {
   my ( $name ) = @_;
@@ -395,13 +769,100 @@ sub _sink {
   };
 }
 
+# fetch's limits unless the upload's are given.
 sub _check_chunk_size {
-  my ( $size ) = @_;
-  return DEFAULT_CHUNK_SIZE unless defined $size;
-  die 'chunk_size must be an integer from '.MIN_CHUNK_SIZE.' to '.MAX_CHUNK_SIZE.' (bytes)'."\n"
-    unless $size =~ /\A[0-9]+\z/ && $size >= MIN_CHUNK_SIZE && $size <= MAX_CHUNK_SIZE;
+  my ( $size, $default, $max ) = @_;
+  $default //= DEFAULT_CHUNK_SIZE;
+  $max     //= MAX_CHUNK_SIZE;
+  return $default unless defined $size;
+  die 'chunk_size must be an integer from '.MIN_CHUNK_SIZE.' to '.$max.' (bytes)'."\n"
+    unless $size =~ /\A[0-9]+\z/ && $size >= MIN_CHUNK_SIZE && $size <= $max;
   return 0 + $size;
 }
+
+sub _check_upload_name {
+  my ( $name ) = @_;
+  die 'upload_etcd_snapshot needs a name: a file name of 1 to '.UPLOAD_NAME_MAX.' characters of A-Z,'
+    . ' a-z, 0-9, ".", "_" and "-", starting with a letter or digit'."\n"
+    unless defined $name && $name =~ SNAPSHOT_FILE && length $name <= UPLOAD_NAME_MAX;
+  return $name;
+}
+
+sub _check_sha256 {
+  my ( $sha ) = @_;
+  return unless defined $sha;
+  die 'sha256 must be 64 hex digits'."\n" unless $sha =~ /\A[0-9A-Fa-f]{64}\z/;
+  return lc $sha;
+}
+
+sub _check_timeout {
+  my ( $timeout ) = @_;
+  return DEFAULT_RESET_TIMEOUT unless defined $timeout;
+  die 'timeout must be a positive integer (seconds)'."\n" unless $timeout =~ /\A[1-9][0-9]*\z/;
+  return 0 + $timeout;
+}
+
+# The upload's source as a code ref returning the next bytes, or undef at
+# the end.
+sub _source {
+  my ( $from ) = @_;
+  return $from if ref $from eq 'CODE';
+  my $fh = defined $from && ref $from ? openhandle($from) : undef;
+  die 'upload_etcd_snapshot needs from: an open filehandle or a code ref'."\n" unless $fh;
+  return sub {
+    my $got = read $fh, my $buf, UPLOAD_DEFAULT_CHUNK_SIZE;
+    die 'Could not read the etcd snapshot from the filehandle in from: '.$!."\n" unless defined $got;
+    return $got ? $buf : undef;
+  };
+}
+
+# The snapshot directory, there. The default one is created as RKE2/K3s do
+# at their first snapshot (0700); a configured one must exist, as they
+# require.
+sub _upload_dir {
+  my ( $dist ) = @_;
+  my $dir = $dist->etcd_snapshot_dir;
+  Rex::Commands::Run::run('test -d '._quote($dir), auto_die => 0);
+  return $dir if $? == 0;
+  die 'The etcd snapshot directory '.$dir.' (etcd-snapshot-dir in config.yaml) is not there:'
+    . ' create it first, as '.$dist->label.' needs for a configured one. Nothing was uploaded.'."\n"
+    unless $dir eq $dist->default_etcd_snapshot_dir;
+  Rex::Logger::info('Creating '.$dir);
+  my $out = Rex::Commands::Run::run('mkdir -p -- '._quote($dist->data_dir).' && umask 077 && mkdir -p -- '
+    . _quote($dir), auto_die => 0);
+  die 'Could not create '.$dir.' (exited '.( $? >> 8 ).'). Nothing was uploaded:'."\n"._tail($out)
+    unless $? == 0;
+  return $dir;
+}
+
+# One chunk onto the end of $path, base64 on the command line. printf is a
+# builtin of sh: the line is only the one argument of the remote sh -c.
+sub _append_chunk {
+  my ( $bytes, $path, $n ) = @_;
+  my $out = Rex::Commands::Run::run('printf %s '._quote(encode_base64($bytes, ''))
+    . ' | base64 -d >> '._quote($path), auto_die => 0);
+  die 'Could not append chunk '.$n.' to '.$path.' (exited '.( $? >> 8 ).'):'."\n"._tail($out)
+    unless $? == 0;
+  return;
+}
+
+# Something at $path, a dangling symlink included.
+sub _exists {
+  my ( $path ) = @_;
+  Rex::Commands::Run::run('test -e '._quote($path).' || test -L '._quote($path), auto_die => 0);
+  return $? == 0;
+}
+
+sub _require_stopped {
+  my ( $dist, $what ) = @_;
+  my $state = $dist->service_running or return;
+  die $what.' needs the '.$dist->service.' service stopped, but it is '.$state.' on this host:'
+    . ' run stop_server (Rex::Rancher::Server) first, on every server of the cluster. Nothing was'
+    . ' changed.'."\n";
+}
+
+# The time in the backup name; a seam for the tests.
+sub _now { time }
 
 # The last lines of a command's output, for a die message.
 sub _tail {
@@ -445,26 +906,68 @@ sub _quote {
 
 =head1 DESCRIPTION
 
-Etcd snapshots of an RKE2 or K3s control plane, as three steps a Rexfile
-puts together: save one on the server Rex is connected to, stream it to
-the operator's machine (into a filehandle or a code ref, so it can be
-encrypted on the way and never lands in plain text), delete it on the host.
-All three speak to the host over the exec channel only: no SFTP, as
-everywhere in L<Rex::Rancher>.
+Etcd snapshots of an RKE2 or K3s control plane, as steps a Rexfile puts
+together: save one on the server Rex is connected to, stream it to the
+operator's machine (into a filehandle or a code ref, so it can be
+encrypted on the way and never lands in plain text), delete it on the host;
+and to restore one, upload it to a server, reset the cluster to it there
+and wipe the datastore of the other servers (see L</Restore>). All of them
+speak to the host over the exec channel only: no SFTP, as everywhere in
+L<Rex::Rancher>.
 
-They run on a server node with embedded etcd and its service running: RKE2
-always, K3s when its first server was started with C<cluster_init> (see
-L<Rex::Rancher::Server/install_server>). K3s on SQLite has no etcd and is
-refused.
+Saving and deleting run on a server node with embedded etcd and its
+service running: RKE2 always, K3s when its first server was started with
+C<cluster_init> (see L<Rex::Rancher::Server/install_server>). K3s on SQLite
+has no etcd and is refused. The restore steps run with the service
+stopped.
 
 These functions have not been run live through Rex::Rancher yet: the
 commands and the file layout follow RKE2/K3s v1.37 (their C<etcd-snapshot>
-help and source), the offline tests fake the host.
+help and source, their backup and restore documentation), the offline
+tests fake the host.
+
+=head2 Restore
+
+A restore is a sequence across all servers of the cluster, in this order;
+the functions here and in L<Rex::Rancher::Server> are its steps on one
+host, and the caller keeps the order (kubernetes-ocp does). It follows the
+restore procedure of the RKE2 and K3s documentation:
+
+=over
+
+=item 1. L<Rex::Rancher::Server/stop_server> on B<every> server, before
+anything else.
+
+=item 2. L<upload_etcd_snapshot|/"upload_etcd_snapshot(%opts)"> on the
+first server, the one the cluster is restored on (not needed when the
+snapshot is still in its snapshot directory).
+
+=item 3. L<reset_etcd_cluster|/"reset_etcd_cluster(%opts)"> on it, with the
+path the upload returned.
+
+=item 4. L<Rex::Rancher::Server/start_server> on it.
+
+=item 5. On each other server, one after the other:
+L<wipe_etcd_db|/"wipe_etcd_db(%opts)">, then
+L<Rex::Rancher::Server/start_server>. It rejoins the restored first server
+through the C<server> in its C<config.yaml>.
+
+=back
+
+Onto new hosts, after the old cluster is gone, each server is installed
+first with L<Rex::Rancher::Server/install_server> and C<start =E<gt> 0>,
+then the steps above follow (C<stop_server> finds nothing running there).
+Every server gets the cluster's original C<token>: the snapshot's data is
+encrypted with it. The version is the one that took the snapshot or a newer
+one, the same on every server. The first server is installed without
+C<server>: RKE2 and K3s refuse a cluster reset of a server that joins
+another. The others get C<server> pointing at it, as in the cluster before.
 
 =head1 SEE ALSO
 
 L<Rex::Rancher>, L<Rex::Rancher::Server>, L<Rex::Rancher::Distribution>,
 L<https://docs.k3s.io/datastore/backup-restore>,
-L<https://docs.rke2.io/datastore/backup_restore>
+L<https://docs.rke2.io/datastore/backup_restore>,
+L<https://docs.rke2.io/upgrades/roll-back>
 
 =cut

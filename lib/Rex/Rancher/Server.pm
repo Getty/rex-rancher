@@ -29,6 +29,8 @@ use vars qw(@EXPORT);
   patch_kubeconfig_server
   get_token
   server_datastore
+  start_server
+  stop_server
 );
 
 =head1 FUNCTIONS
@@ -40,7 +42,9 @@ use vars qw(@EXPORT);
 Write the cluster configuration file, optionally write C<registries.yaml>,
 install the distribution, start the service, wait until C<systemctl
 is-active> reports it active, and then wait until the kubeconfig file is
-written to disk by the server process.
+written to disk by the server process. With C<start =E<gt> 0> it stops
+after the install, the service neither enabled nor started (see
+L</start>).
 
 Returns C<1> on success. Dies if installation fails, the distribution is
 unknown, the host carries Cilium datapath state from an earlier cluster but
@@ -405,6 +409,31 @@ Cilium version L<Rex::Rancher::Cilium> defaults to, and have since been run
 live through Rex::Rancher's k3s path (a control plane with one worker; see
 L<Rex::Rancher::Distribution::K3s>).
 
+=item C<start>
+
+If false, the service is installed but neither enabled nor started, and
+the kubeconfig is not waited for: everything else runs as with the default
+C<1>, C<config.yaml>, C<registries.yaml>, the installer, the check of a
+pinned C<version> and the removal of a bare containerd template included.
+For a server that has to stay down until something else is done first,
+such as an etcd restore (see L<Rex::Rancher::Etcd/Restore>);
+L<start_server|/"start_server(%opts)"> brings it up afterwards. On K3s the
+install script runs with C<INSTALL_K3S_SKIP_ENABLE=true> as well as
+C<INSTALL_K3S_SKIP_START>, which it always gets; RKE2's install script
+never enables its unit, so its line is the same.
+
+A host whose service (C<rke2-server> / C<k3s>) is running (C<active>,
+C<activating>, C<deactivating>, C<reloading>) is refused before anything
+is written or installed: a server that is to stay down would keep running
+on the new install, on K3s with its unit disabled, since the K3s install
+script disables the unit it replaces. Stop it first with
+L<stop_server|/"stop_server(%opts)">. A stopped service that was
+enabled before is left disabled on K3s until
+L<start_server|/"start_server(%opts)"> enables it again.
+
+L<Rex::Rancher/rancher_deploy_server> needs a running server and refuses a
+false C<start>. Default: C<1>.
+
 =item C<nvidia_runtime_path>
 
 If true, and C<nvidia-container-runtime> is on the host's C<PATH>, write
@@ -456,6 +485,7 @@ sub install_server {
   my $version      = $checked->{version};
   my $kubeconfig_mode = $checked->{kubeconfig_mode};
   my $hold         = $opts{hold_running};
+  my $start        = _start_opt(\%opts);
   my $cilium       = exists $opts{cilium} ? $opts{cilium} : 1;
   my $token        = _resolve_token($dist, $opts{token});
   # What config.yaml holds is kept for an address not given (k100).
@@ -490,10 +520,16 @@ sub install_server {
   # service starts.
   $dist->ensure_nvidia_runtime_path if $opts{nvidia_runtime_path};
 
-  # Install and start
-  _install($dist, $server, $version, $method, $hold);
+  # Install and start (start => 0: install only, k128)
+  _install($dist, $server, $version, $method, $hold, start => $start);
 
-  Rex::Logger::info("$distribution server installation complete");
+  if ($start) {
+    Rex::Logger::info("$distribution server installation complete");
+  }
+  else {
+    Rex::Logger::info("$distribution server installed, not enabled or started (start => 0): "
+      . "start_server brings it up");
+  }
 
   return 1;
 }
@@ -540,7 +576,11 @@ a server already set up on the host: etcd with a false C<cluster_init> dies,
 SQLite with a true one warns of the conversion
 (L<Rex::Rancher::Distribution/check_cluster_init_datastore>);
 
-=item 7. with C<node_ip_from_route>, C<server> and no C<node_ip>, the route
+=item 7. with a false C<start>, the state of the service: running
+(C<active>, C<activating>, C<deactivating>, C<reloading>) dies, naming
+L<stop_server|/"stop_server(%opts)">;
+
+=item 8. with C<node_ip_from_route>, C<server> and no C<node_ip>, the route
 to the server (L<Rex::Rancher::Distribution/node_ip_from_route>), which
 never dies: what cannot be derived is left out, with a warning.
 
@@ -596,6 +636,14 @@ sub preflight_server {
   # Nor back from etcd to SQLite, which K3s cannot do (k126).
   $dist->check_cluster_init_datastore(cluster_init => $checked{cluster_init},
     server => $opts{server});
+  # start => 0 installs a server that stays down; the K3s install script
+  # disables the unit it replaces, so a running one would be left running,
+  # disabled (k128).
+  if (!_start_opt(\%opts) and my $state = $dist->service_running) {
+    die "Refusing install_server with start => 0: the ".$dist->service." service on this host is "
+      . "$state, and start => 0 is for a server that stays down. Run stop_server first. "
+      . "config.yaml is unchanged and nothing was installed.\n";
+  }
   # The last read, and one that never refuses: a refused host is not asked.
   # What it finds is this run's node_ip, as if given (k111).
   $checked{node_ip} = $dist->node_ip_from_route($route_host) if defined $route_host;
@@ -970,6 +1018,128 @@ sub server_datastore {
   return scalar Rex::Rancher::Distribution->new_for($opts{distribution})->datastore;
 }
 
+=method start_server(%opts)
+
+  start_server(distribution => 'k3s');
+
+Enable and start the server's service and wait for it, as
+L<install_server|/"install_server(%opts)"> does after its installer:
+C<systemctl enable>, C<systemctl start --no-block>, the bounded wait until
+C<systemctl is-active> reports it C<active> (10 minutes), then the wait for
+the kubeconfig the server writes (5 minutes; a kubeconfig that does not
+appear only warns, as in L<install_server|/"install_server(%opts)">).
+Nothing is installed or written. For a server installed with
+C<start =E<gt> 0> or stopped with L<stop_server|/"stop_server(%opts)">, for
+instance in an etcd restore (see L<Rex::Rancher::Etcd/Restore>). A running
+service is left running: C<start> does not restart it.
+
+Returns C<1>. Dies on an unknown C<distribution> before the host is
+touched, when C<systemctl> fails, and when the service ends up C<failed> or
+does not become active, with the last 50 lines of its journal, as
+L<install_server|/"install_server(%opts)">.
+
+Options:
+
+=over
+
+=item C<distribution>
+
+C<rke2> (default) or C<k3s>.
+
+=back
+
+Not run live through Rex::Rancher yet; the offline tests fake the host.
+
+=cut
+
+sub start_server {
+  my (%opts) = @_;
+  my $dist = Rex::Rancher::Distribution->new_for($opts{distribution});
+  Rex::Logger::info("Starting " . $dist->service . "...");
+  _start_service($dist, sub { 'start' });
+  return 1;
+}
+
+=method stop_server(%opts)
+
+  stop_server(distribution => 'rke2');
+
+Stop the server's service and everything it runs on the host with the
+distribution's killall script, C<rke2-killall.sh> / C<k3s-killall.sh>,
+which its installer put next to the uninstall script: it stops the server
+and agent units and kills the container shims, and with them the static
+pods. A plain C<systemctl stop rke2-server> is not enough before an etcd
+restore: the unit has C<KillMode=process> and kills only containerd and
+kubelet, so the etcd and kube-apiserver static pods keep running under
+their shims (RKE2's own roll-back procedure runs C<rke2-killall.sh> before
+its C<--cluster-reset>). The script also removes what the pods set up on
+the host (their mounts, CNI interfaces, the C<KUBE-> and C<CNI-> iptables
+rules; on RKE2 also Cilium's interfaces and C<CILIUM_> rules); the next
+start sets it up again.
+
+Then the service must be inactive (anything but C<active>, C<activating>,
+C<deactivating>, C<reloading>), else it dies naming its state. The unit
+stays enabled: a reboot starts it again. Idempotent: on a stopped server
+the script runs again and returns C<1>. A script that exits non-zero while
+the service did stop only warns with the last lines of its output: it runs
+on through failing commands to the end, and C<k3s-killall.sh> exits with
+the status of its last one, C<ip6tables-restore>, which fails on a host
+without ip6tables. The service state decides, not the exit status.
+
+Returns C<1>. Dies on an unknown C<distribution> before the host is
+touched, when the killall script is not on the host's C<PATH> (nothing is
+stopped then), and when the service is still running afterwards.
+
+Options:
+
+=over
+
+=item C<distribution>
+
+C<rke2> (default) or C<k3s>.
+
+=back
+
+Not run live through Rex::Rancher yet; the offline tests fake the host.
+
+=cut
+
+sub stop_server {
+  my (%opts) = @_;
+  my $dist    = Rex::Rancher::Distribution->new_for($opts{distribution});
+  my $service = $dist->service;
+  my $script  = $dist->killall_script;
+
+  my $found = run "command -v $script", auto_die => 0;
+  my ($path) = $? == 0 && defined $found ? $found =~ m{\A\s*(/\S+)\s*\z} : ();
+  die "No $script on this host's PATH, so $service cannot be stopped with its pods. "
+    . "Is " . $dist->label . " installed here? Nothing was stopped.\n" unless defined $path;
+
+  Rex::Logger::info("Stopping $service and its pods with $path...");
+  # auto_die => 0: the script runs on through failing commands, and
+  # k3s-killall.sh exits with its last one's status (ip6tables-restore,
+  # which fails on a host without ip6tables); whether the server is down is
+  # the service state below (k128).
+  my $out  = run $dist->_shell_quote($path) . ' 2>&1', auto_die => 0;
+  my $exit = $? >> 8;
+
+  if (my $state = $dist->service_running) {
+    die "$service is still $state after $script (exited $exit):\n" . _tail($out);
+  }
+  Rex::Logger::info("$script exited $exit, but $service is stopped:\n" . _tail($out), 'warn')
+    if $exit;
+  Rex::Logger::info("  $service is stopped");
+  return 1;
+}
+
+# The last lines of a command's output, for a message.
+sub _tail {
+  my ($out) = @_;
+  my @lines = split /\n/, $out // '';
+  @lines = @lines[ -20 .. -1 ] if @lines > 20;
+  return join '', map { '  ' . $_ . "\n" } @lines;
+}
+
 # Never rotate the token a control plane is already sealed with: the datastore
 # encryption key derives from it at bootstrap and is only re-checked at the
 # NEXT start, so a fresh token in config.yaml arms a fatal "bootstrap data
@@ -1126,14 +1296,16 @@ sub _write_config {
 #
 
 sub _install {
-  my ($dist, $server, $version, $method, $hold) = @_;
+  my ($dist, $server, $version, $method, $hold, %args) = @_;
+  my $start = $args{start} // 1;
 
   # Held, k3s is restarted only for a change: its installer rewrites the
   # unit and env file on every run, so their content is compared (start_verb).
-  my $units = $hold ? $dist->installer_unit_digest : undef;
+  my $units = $hold && $start ? $dist->installer_unit_digest : undef;
   # No token on any installer line: it is already in config.yaml (written
   # before the installer runs), and anything on these lines shows up in ps.
-  $dist->install_server_package($server, $version, $method);
+  # Not started: not enabled either (K3s' script enables unless told not to).
+  $dist->install_server_package($server, $version, $method, ( $start ? () : ( skip_enable => 1 ) ));
   # The binary being there is not enough when a version is pinned: a failed
   # pinned upgrade leaves the old one in place.
   $dist->verify_installed_version($version);
@@ -1141,23 +1313,39 @@ sub _install {
   # containerd template again (start_verb restarts a running service whose
   # config.toml is still its output).
   $dist->_remove_bare_template_before_start;
+  return unless $start;
 
-  # Enable and start the service. --no-block: return immediately; RKE2 first
-  # start pulls many images and exceeds systemctl's default 90s activation
-  # timeout, and k3s' Type=notify unit blocks until k3s is up, forever for
-  # an HA join that cannot reach its first server. Start or restart as the
-  # distribution wants it (start_verb), then the bounded wait.
+  # Start or restart as the distribution wants it (start_verb). Asked after
+  # the enable, as always: it reads the running service's main PID.
+  _start_service($dist, sub {
+    $dist->start_verb(pinned => ( defined $version && length $version ),
+      hold => $hold, unit_digest => $units);
+  });
+}
+
+# The tail install_server and start_server share. Enable and start the
+# service. --no-block: return immediately; RKE2 first start pulls many
+# images and exceeds systemctl's default 90s activation timeout, and k3s'
+# Type=notify unit blocks until k3s is up, forever for an HA join that
+# cannot reach its first server. $verb returns the systemctl verb and is
+# called after the enable. Then the bounded wait.
+sub _start_service {
+  my ($dist, $verb) = @_;
   my $service = $dist->service;
   run "systemctl enable " . $service, auto_die => 1;
-  run "systemctl " . $dist->start_verb(pinned => ( defined $version && length $version ),
-      hold => $hold, unit_digest => $units)
-    . " --no-block " . $service, auto_die => 1;
+  run "systemctl " . $verb->() . " --no-block " . $service, auto_die => 1;
 
   $dist->wait_for_service;
 
   # Then wait until kubeconfig is written — API readiness is checked locally
   # by the caller via Rex::Rancher::K8s::wait_for_api after saving the file.
   _wait_for_kubeconfig($dist);
+}
+
+# install_server's start: given and false is 0, anything else 1.
+sub _start_opt {
+  my ($opts) = @_;
+  return exists $opts->{start} && !$opts->{start} ? 0 : 1;
 }
 
 #

@@ -151,6 +151,12 @@ The node join token the server writes (C<server/node-token>).
 
 The token the control plane is sealed with (C<server/token>).
 
+=method data_dir
+
+The distribution's data directory, C</var/lib/rancher/rke2> /
+C</var/lib/rancher/k3s> (C<data-dir> in C<config.yaml> is not followed, as
+nowhere in this distribution). See L</server_db_dir>.
+
 =method etcd_dir
 
 The data directory of the server's embedded etcd:
@@ -198,6 +204,14 @@ either L</role>: C<rke2-uninstall.sh> (RKE2, server and agent) /
 C<k3s-uninstall.sh> and C<k3s-agent-uninstall.sh> (K3s names it after the
 service it set up). L<Rex::Rancher::Uninstall/uninstall_node> runs every one
 that is there.
+
+=method killall_script
+
+The script the distribution's installer puts on C<PATH> next to its
+uninstall script, which stops the server and agent units and kills every
+process they leave behind, the container shims and with them the static
+pods (etcd, kube-apiserver): C<rke2-killall.sh> / C<k3s-killall.sh>.
+L<Rex::Rancher::Server/stop_server> runs it.
 
 =method release_url
 
@@ -296,23 +310,27 @@ L<Rex::Rancher::Server/install_server> warns.
 
 =method script_install_cmd
 
-  $dist->script_install_cmd($server, $version)
+  $dist->script_install_cmd($server, $version, %args)
 
 The C<curl | sh> install line for the L</role>. C<$server> (join URL) and
-C<$version> may be C<undef>. The token is never on it.
+C<$version> may be C<undef>. The token is never on it. With
+C<skip_enable =E<gt> 1> in C<%args> the installer leaves the unit disabled:
+K3s gets C<INSTALL_K3S_SKIP_ENABLE=true>; RKE2's line is the same, its
+installer never enables the unit.
 
 =method artifact_install_cmds
 
-  $dist->artifact_install_cmds($spec, $server, $version)
+  $dist->artifact_install_cmds($spec, $server, $version, %args)
 
 The command lines that install from a verified L</fetch_artifacts> spec, in
-order, for the L</role>. Each has to succeed.
+order, for the L</role>. Each has to succeed. C<skip_enable> as for
+L</script_install_cmd>.
 
 =method run_server_install_script
 
-  $dist->run_server_install_script($server, $version)
+  $dist->run_server_install_script($server, $version, %args)
 
-Run L</script_install_cmd> for a server, with the exit-status handling the
+Run L</script_install_cmd> (with C<%args>) for a server, with the exit-status handling the
 distribution's install script needs.
 
 =cut
@@ -326,6 +344,38 @@ The unit of the L</role>: L</server_service> or L</agent_service>.
 sub service {
   my ( $self ) = @_;
   return $self->is_agent ? $self->agent_service : $self->server_service;
+}
+
+=method service_state
+
+  my $state = $dist->service_state;   # 'active', 'inactive', 'failed', ...
+
+What C<systemctl is-active> prints for the L</service>, without the
+newline; an empty string when it prints nothing. Reads the host.
+
+=method service_running
+
+  if ( my $state = $dist->service_running ) { die "... is $state" }
+
+The L</service_state> when it is one in which the service runs or is on its
+way up or down: C<active>, C<activating>, C<deactivating>, C<reloading> or
+C<refreshing>; else an empty string. Reads the host once.
+
+=cut
+
+sub service_state {
+  my ( $self ) = @_;
+  my $state = Rex::Commands::Run::run('systemctl is-active '.$self->service.' 2>/dev/null',
+    auto_die => 0);
+  $state = '' unless defined $state;
+  $state =~ s/\A\s+|\s+\z//g;
+  return $state;
+}
+
+sub service_running {
+  my ( $self ) = @_;
+  my $state = $self->service_state;
+  return ( grep { $state eq $_ } qw( active activating deactivating reloading refreshing ) ) ? $state : '';
 }
 
 =method config_file
@@ -542,16 +592,17 @@ sub fetch_artifacts {
 
 =method install_server_package
 
-  $dist->install_server_package($server, $version, $method);
+  $dist->install_server_package($server, $version, $method, %args);
 
 Put the distribution onto a server host with C<$method> (C<script> or
 C<artifact>). Installing only: the version check and the service start
-are the caller's.
+are the caller's. C<%args> goes to the install lines (C<skip_enable>, see
+L</script_install_cmd>).
 
 =cut
 
 sub install_server_package {
-  my ( $self, $server, $version, $method ) = @_;
+  my ( $self, $server, $version, $method, %args ) = @_;
 
   if (($method // 'script') eq 'artifact') {
     my $spec = $self->fetch_artifacts($version);
@@ -561,11 +612,11 @@ sub install_server_package {
     # Rex::Rancher::Distribution::RKE2 swallows is the RPM method's), so a
     # non-zero exit here is a real failure.
     Rex::Commands::Run::run($_, auto_die => 1)
-      for $self->artifact_install_cmds($spec, $server, $version);
+      for $self->artifact_install_cmds($spec, $server, $version, %args);
   }
   else {
     Rex::Logger::info("Installing " . $self->label . " via install script...");
-    $self->run_server_install_script($server, $version);
+    $self->run_server_install_script($server, $version, %args);
   }
 }
 
@@ -1193,6 +1244,16 @@ sub datastore {
     if defined $sqlite;
   return defined $sqlite && $? == 0 ? 'sqlite' : undef;
 }
+
+=method server_db_dir
+
+C<server/db> in L</data_dir>: the server's datastore directory, holding
+etcd's data (L</etcd_dir>), the default snapshot directory, K3s' SQLite
+database and the C<reset-flag> of a cluster reset.
+
+=cut
+
+sub server_db_dir { $_[0]->data_dir.'/server/db' }
 
 =method etcd_snapshot_dir
 

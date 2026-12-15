@@ -1,6 +1,29 @@
 Revision history for Rex-Rancher
 
 {{$NEXT}}
+  - Etcd restore, step by step (Rex::Rancher::Etcd, "Restore" in its POD
+    gives the order across servers): upload_etcd_snapshot puts a snapshot
+    from a filehandle or code ref into the snapshot directory over the exec
+    channel (base64 chunks into a 0600 temporary file, checked against the
+    host's sha256sum and an optional sha256, then renamed; an existing file
+    is refused); reset_etcd_cluster runs the distribution's
+    server --cluster-reset --cluster-reset-restore-path (S3 off, bounded by
+    a timeout) on a stopped server and requires its success line;
+    wipe_etcd_db moves server/db of a stopped server aside to
+    server/db.before-reset-UNIXTS, or removes it with backup => 0, and
+    refuses a server/db that is not an etcd member's (K3s on SQLite, no
+    etcd/ in it). None of them starts the service.
+  - New start_server and stop_server in Rex::Rancher::Server. start_server
+    enables and starts the service and waits for it and the kubeconfig, as
+    install_server does. stop_server runs rke2-killall.sh / k3s-killall.sh,
+    which also stops the etcd and kube-apiserver static pods a plain
+    systemctl stop leaves running, and dies unless the service is inactive
+    afterwards.
+  - New option start for install_server: start => 0 installs without
+    enabling or starting the service (K3s: INSTALL_K3S_SKIP_ENABLE) and
+    without the kubeconfig wait, and refuses a host whose service is
+    running. rancher_deploy_server dies on start => 0 before the host is
+    touched.
   - New Rex::Rancher::Etcd: save_etcd_snapshot takes an etcd snapshot on an
     RKE2 or K3s server with the distribution's own etcd-snapshot, always
     locally (S3 off for that save), and returns the path of the file it

@@ -126,6 +126,15 @@ Options:
 Kubernetes distribution to install. C<rke2> (default) or C<k3s>. Anything
 else dies before the host is touched.
 
+=item C<start>
+
+Not for this function: the steps after the install need a running server,
+so a false C<start> dies before the host is touched. For a server that is
+installed but stays down (an etcd restore, see
+L<Rex::Rancher::Etcd/Restore>), call
+L<Rex::Rancher::Server/install_server> with C<start =E<gt> 0> and
+L<Rex::Rancher::Server/start_server> later.
+
 =item C<gpu>
 
 If true, detect GPUs and run the full GPU setup pipeline via L<Rex::GPU>
@@ -498,6 +507,10 @@ sub rancher_deploy_server {
   my $kubeconfig_file = $opts{kubeconfig_file};
   _check_distribution($distribution);
   _check_gpu_module(%opts);
+  # The steps after install_server need a running server (k128).
+  die "rancher_deploy_server needs a running server and takes no start => 0: use "
+    . "Rex::Rancher::Server::install_server(start => 0) for a server that stays down\n"
+    if exists $opts{start} && !$opts{start};
 
   my %cilium_opts = (
     distribution => $distribution,

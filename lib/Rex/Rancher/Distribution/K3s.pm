@@ -18,6 +18,7 @@ sub channel_url          { 'https://update.k3s.io/v1-release/channels/stable' }
 sub kubeconfig           { '/etc/rancher/k3s/k3s.yaml' }
 sub token_file           { '/var/lib/rancher/k3s/server/node-token' }
 sub server_token         { '/var/lib/rancher/k3s/server/token' }
+sub data_dir             { '/var/lib/rancher/k3s' }
 sub etcd_dir             { '/var/lib/rancher/k3s/server/db/etcd' }
 # etcd-snapshot's default without etcd-snapshot-dir (${data-dir}/server/db/snapshots).
 sub default_etcd_snapshot_dir { '/var/lib/rancher/k3s/server/db/snapshots' }
@@ -51,6 +52,10 @@ sub installer_unit_files {
 # Named after the service the install script set up: k3s-uninstall.sh on a
 # server, k3s-agent-uninstall.sh on an agent (a worker has only the latter).
 sub uninstall_scripts    { qw( k3s-uninstall.sh k3s-agent-uninstall.sh ) }
+
+# Next to them (get.k3s.io: ${BIN_DIR}/k3s-killall.sh): stops every k3s*
+# unit and the container shims, which outlive a plain systemctl stop.
+sub killall_script       { 'k3s-killall.sh' }
 
 # k3s agents serve the API on 127.0.0.1:6444, not 6443: Cilium's kube-proxy
 # replacement needs the control plane's address.
@@ -121,11 +126,15 @@ sub cilium_helm_defaults {
 # No --write-kubeconfig-mode either: k3s.yaml holds the cluster admin's key
 # and stays at k3s' own 0600, as rke2.yaml does; another mode is the server's
 # kubeconfig_mode, written to config.yaml on both distributions.
+# skip_enable: INSTALL_K3S_SKIP_ENABLE as well, for install_server(start =>
+# 0) (k128): without it the script enables the unit itself
+# (service_enable_and_start), so the server would come up at the next boot.
 sub script_install_cmd {
-  my ( $self, $server, $version ) = @_;
+  my ( $self, $server, $version, %args ) = @_;
   my @env;
   push @env, "K3S_URL=$server"              if $server;
   push @env, "INSTALL_K3S_VERSION=$version" if $version;
+  push @env, 'INSTALL_K3S_SKIP_ENABLE=true' if $args{skip_enable};
   push @env, 'INSTALL_K3S_SKIP_START=true';
   my $env_str = join('', map { "$_ " } @env);
   return "curl -sfL " . $self->install_url . " | ${env_str}sh -s - " . $self->role;
@@ -136,7 +145,7 @@ sub script_install_cmd {
 # SKIP_DOWNLOAD=binary skips only the binary; the SELinux RPM on RHEL-likes is
 # still fetched, as with curl | sh. BIN_DIR pinned to where we put the binary.
 sub artifact_install_cmds {
-  my ( $self, $spec, $server, $version ) = @_;
+  my ( $self, $spec, $server, $version, %args ) = @_;
   my $role = $self->role;
   my $place = "install -m 0755 -o root -g root '$spec->{dir}/$spec->{asset}' /usr/local/bin/.k3s.rex-new"
     . " && mv -f /usr/local/bin/.k3s.rex-new /usr/local/bin/k3s";
@@ -144,13 +153,14 @@ sub artifact_install_cmds {
   push @env, "K3S_URL=$server" if $server;
   push @env, 'INSTALL_K3S_SKIP_DOWNLOAD=binary', 'INSTALL_K3S_BIN_DIR=/usr/local/bin',
     "INSTALL_K3S_VERSION=$version";
+  push @env, 'INSTALL_K3S_SKIP_ENABLE=true' if $args{skip_enable};
   push @env, 'INSTALL_K3S_SKIP_START=true';
   return ( $place, join(' ', @env) . " sh $spec->{script} $role" );
 }
 
 sub run_server_install_script {
-  my ( $self, $server, $version ) = @_;
-  Rex::Commands::Run::run($self->script_install_cmd($server, $version), auto_die => 1);
+  my ( $self, $server, $version, %args ) = @_;
+  Rex::Commands::Run::run($self->script_install_cmd($server, $version, %args), auto_die => 1);
 }
 
 1;
