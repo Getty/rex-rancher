@@ -20,6 +20,9 @@ sub channel_url          { 'https://update.rke2.io/v1-release/channels/stable' }
 sub kubeconfig           { '/etc/rancher/rke2/rke2.yaml' }
 sub token_file           { '/var/lib/rancher/rke2/server/node-token' }
 sub server_token         { '/var/lib/rancher/rke2/server/token' }
+sub etcd_dir             { '/var/lib/rancher/rke2/server/db/etcd' }
+# Always embedded etcd: no SQLite, no cluster-init.
+sub sqlite_db            { undef }
 sub binary               { 'rke2' }
 sub release_url          { 'https://github.com/rancher/rke2/releases/download' }
 sub artifact_dir         { '/tmp/rke2-artifacts' }
@@ -71,6 +74,9 @@ sub cilium_config {
     'disable-kube-proxy' => JSON()->true,
   };
 }
+
+# None: RKE2 always runs embedded etcd and has no cluster-init (k126).
+sub cluster_init_config { undef }
 
 # Pods take the node podCIDRs the cluster cuts from its cluster-cidr.
 sub default_ipam_mode { 'kubernetes' }
@@ -156,7 +162,9 @@ C<command -v rke2> after either install method decides instead. With
 C<cilium> the server config gets C<cni: none> and C<disable-kube-proxy:
 true>. Both units set no C<PATH>, so a host-installed NVIDIA runtime needs
 the C<PATH=> line L<Rex::Rancher::Distribution/ensure_nvidia_runtime_path>
-writes to C</etc/default/rke2-server> or C</etc/default/rke2-agent>.
+writes to C</etc/default/rke2-server> or C</etc/default/rke2-agent>. A
+server always runs embedded etcd (C<server/db/etcd>): there is no
+C<cluster-init>, and a true C<cluster_init> dies.
 
 The methods are those documented in L<Rex::Rancher::Distribution>.
 

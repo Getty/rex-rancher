@@ -151,6 +151,25 @@ The node join token the server writes (C<server/node-token>).
 
 The token the control plane is sealed with (C<server/token>).
 
+=method etcd_dir
+
+The data directory of the server's embedded etcd:
+C</var/lib/rancher/rke2/server/db/etcd> /
+C</var/lib/rancher/k3s/server/db/etcd>. See L</datastore>.
+
+=method sqlite_db
+
+The SQLite database of a K3s server without embedded etcd,
+C</var/lib/rancher/k3s/server/db/state.db>; C<undef> on RKE2, which always
+runs etcd. See L</datastore>.
+
+=method cluster_init_config
+
+The C<config.yaml> keys that start a first server on embedded etcd, as a
+new hashref with a real boolean: C<{ 'cluster-init' =E<gt> true }> on K3s;
+C<undef> on RKE2, which always runs embedded etcd and has no such key. See
+L</check_cluster_init>.
+
 =method default_disable
 
 A new arrayref of the packaged components switched off when C<disable> is
@@ -1130,6 +1149,146 @@ sub _shell_quote {
   my ( $self, $word ) = @_;
   $word =~ s/'/'\\''/g;
   return "'$word'";
+}
+
+#
+# The datastore (k126, kubernetes-ocp k490): K3s runs on SQLite unless its
+# first server starts with cluster-init, then on embedded etcd; RKE2 always
+# on etcd. SQLite -> etcd is K3s' documented conversion (restart with
+# cluster-init), etcd -> SQLite does not exist. config.yaml is written whole
+# on every run, so a re-run without cluster_init keeps the cluster-init it
+# holds, as node_ip keeps node-ip (k100).
+#
+
+=method datastore
+
+  my $datastore = $dist->datastore;   # 'etcd', 'sqlite' or undef
+
+The datastore of the server set up on the host: C<etcd> when L</etcd_dir>
+is a directory there, else C<sqlite> when the distribution has a
+L</sqlite_db> (K3s) and it is there, else C<undef>: no server set up on the
+host, or a K3s server on an external datastore (C<datastore-endpoint>).
+Reads the host over the exec channel (C<test>, no SFTP) and changes nothing.
+Always one value, C<undef> included, in list context too.
+L<Rex::Rancher::Server/server_datastore> is the exported form.
+
+=cut
+
+sub datastore {
+  my ( $self ) = @_;
+  Rex::Commands::Run::run('test -d '.$self->_shell_quote($self->etcd_dir), auto_die => 0);
+  return 'etcd' if $? == 0;
+  my $sqlite = $self->sqlite_db;
+  Rex::Commands::Run::run('test -e '.$self->_shell_quote($sqlite), auto_die => 0)
+    if defined $sqlite;
+  return defined $sqlite && $? == 0 ? 'sqlite' : undef;
+}
+
+=method check_cluster_init
+
+  my $cluster_init = $dist->check_cluster_init(cluster_init => $value, server => $server);
+
+Pure, before anything touches the host: C<1> for a true C<cluster_init>,
+C<0> for a false one, nothing when it is not given. A true value dies on a
+distribution without L</cluster_init_config> (RKE2: it always runs embedded
+etcd) and together with C<server>: a joining server takes the datastore of
+the cluster it joins. A false value is accepted everywhere.
+
+=cut
+
+sub check_cluster_init {
+  my ( $self, %args ) = @_;
+  return unless defined $args{cluster_init};
+  return 0 unless $args{cluster_init};
+  die "cluster_init is a K3s option: ".$self->label." always runs embedded etcd and has no "
+    . "cluster-init. Leave cluster_init out on ".$self->name.".\n"
+    unless $self->cluster_init_config;
+  die "cluster_init is for the first ".$self->label." server only: a server that joins with "
+    . "server takes the datastore of the cluster it joins. Leave cluster_init out with server.\n"
+    if $args{server};
+  return 1;
+}
+
+=method check_cluster_init_datastore
+
+  $dist->check_cluster_init_datastore(cluster_init => $checked, server => $server);
+
+Before anything is written, for a first server (no C<server>) on a
+distribution with L</cluster_init_config> (K3s) and a C<cluster_init> given
+(as L</check_cluster_init> returns it): the L</datastore> of the server set
+up on the host decides. On C<etcd>, a false C<cluster_init> dies: K3s cannot
+go back from etcd to SQLite. On C<sqlite>, a true one is K3s' conversion to
+embedded etcd at its next start, which this run's restart is, and gets a
+warning. Returns the datastore read, or nothing when nothing was asked
+(RKE2, a joining server, C<cluster_init> not given) or no server is set up.
+
+=cut
+
+sub check_cluster_init_datastore {
+  my ( $self, %args ) = @_;
+  my $given = $args{cluster_init};
+  # A joining server's datastore is the cluster's it joins, not cluster_init's.
+  return if !defined $given || $args{server} || !$self->cluster_init_config;
+  my $datastore = $self->datastore // return;
+  my $name = $self->name;
+  die "Refusing to install $name with cluster_init => 0: the $name server on this host runs "
+    . "on embedded etcd (".$self->etcd_dir."), and ".$self->label." cannot go back from etcd "
+    . "to SQLite. Pass cluster_init => 1 or leave it out. config.yaml is unchanged and "
+    . "nothing was installed.\n" if $datastore eq 'etcd' && !$given;
+  Rex::Logger::info("cluster_init on the $name server on this host, which runs on SQLite ("
+    . $self->sqlite_db."): ".$self->label." converts its datastore to embedded etcd when it "
+    . "restarts with cluster-init, and cannot go back to SQLite afterwards", 'warn')
+    if $datastore eq 'sqlite' && $given;
+  return $datastore;
+}
+
+=method cluster_init_to_write
+
+  my $cluster_init = $dist->cluster_init_to_write(cluster_init => $checked, server => $server);
+
+Whether this run writes L</cluster_init_config> to L</config_file>: C<1>
+or C<0>. A C<cluster_init> given (as L</check_cluster_init> returns it)
+decides. Not given, on a first server (no C<server>) of a distribution with
+L</cluster_init_config>, the C<cluster-init> L</config_file> holds is kept,
+with a log line, so a re-run that leaves the option out does not drop it
+(the values K3s reads as true: C<true>, C<1>, C<t>, in any case). Reads
+L</config_file> over the exec channel (C<cat>, no SFTP); a file that is not
+there keeps nothing, one that cannot be parsed or is not a YAML mapping
+keeps nothing with a warning that names the file, never its content (it
+holds the join token). A joining server and RKE2 keep nothing.
+
+=cut
+
+sub cluster_init_to_write {
+  my ( $self, %args ) = @_;
+  return $args{cluster_init} ? 1 : 0 if defined $args{cluster_init};
+  return 0 if $args{server} || !$self->cluster_init_config;
+  my $file    = $self->config_file;
+  my $content = Rex::Commands::Run::run('cat '.$self->_shell_quote($file).' 2>/dev/null',
+    auto_die => 0);
+  return 0 unless $? == 0;
+  my $lost = 'so a cluster-init in it is not kept: pass cluster_init to keep it';
+  # Never the parser's message: it quotes the line, which may be the token's.
+  # boolean => 'perl': a YAML true is 1, whatever YAML::PP's default.
+  my @docs;
+  unless (eval {
+    @docs = YAML::PP->new(duplicate_keys => 1, boolean => 'perl')->load_string($content // '');
+    1;
+  }) {
+    my ($line) = ($@ // '') =~ /^Line\s*:\s*(\d+)/m;
+    Rex::Logger::info("Could not parse $file as YAML"
+      . ( defined $line ? " (line $line)" : '' ) . ", $lost", 'warn');
+    return 0;
+  }
+  my $config = $docs[0] // {};
+  unless (ref $config eq 'HASH') {
+    Rex::Logger::info("$file is not a YAML mapping, $lost", 'warn');
+    return 0;
+  }
+  my $value = $config->{'cluster-init'};
+  return 0 unless defined $value && !ref $value && $value =~ /\A(?:1|t|true)\z/i;
+  Rex::Logger::info("Keeping cluster-init from $file (cluster_init not given)");
+  return 1;
 }
 
 #

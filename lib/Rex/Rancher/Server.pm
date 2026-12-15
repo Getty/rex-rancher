@@ -28,6 +28,7 @@ use vars qw(@EXPORT);
   fetch_kubeconfig
   patch_kubeconfig_server
   get_token
+  server_datastore
 );
 
 =head1 FUNCTIONS
@@ -45,7 +46,8 @@ Returns C<1> on success. Dies if installation fails, the distribution is
 unknown, the host carries Cilium datapath state from an earlier cluster but
 no RKE2 or K3s (see below), the installed version differs from a pinned
 C<version>, a server already set up on the host would get another
-C<cluster-cidr> (see L</cluster_cidr>), or the service does not become
+C<cluster-cidr> (see L</cluster_cidr>), a K3s server on embedded etcd is
+given C<cluster_init =E<gt> 0> (see L</cluster_init>), or the service does not become
 active within 10 minutes. A service that ends up C<failed> or never gets
 active makes the C<die> message carry the last 50 lines of its journal
 (C<journalctl -u SERVICE -n 50 --no-pager>).
@@ -233,6 +235,47 @@ re-run that leaves C<cluster_cidr> out against a server set up with
 another. Pass the value it runs with. A file there that cannot be read or
 parsed dies too, with its name. A server not set up yet is not checked.
 
+=item C<cluster_init>
+
+K3s only: if true, the first server of a cluster runs on embedded etcd
+instead of SQLite, K3s' datastore without it: C<cluster-init: true> (a YAML
+boolean) is written to C<config.yaml>. Embedded etcd is what
+C<k3s etcd-snapshot> and further servers joining with C<server> need.
+Default: nothing written, and a new K3s server runs on SQLite as before.
+
+A true value dies before the host is touched on RKE2, which always runs
+embedded etcd and has no such key, and together with C<server>: a joining
+server takes the datastore of the cluster it joins, so C<cluster-init> there
+is a misconfiguration. A false value is accepted on both distributions and
+writes nothing.
+
+On a re-run of a first K3s server (no C<server>), C<config.yaml> being
+written whole every time:
+
+=over
+
+=item * not given: the C<cluster-init> C<config.yaml> holds is kept, with a
+log line, so leaving the option out does not drop it. A C<config.yaml> that
+cannot be parsed keeps nothing, with a warning naming the file.
+
+=item * C<cluster_init =E<gt> 0> against a server on embedded etcd
+(L<server_datastore|/"server_datastore(%opts)">: C<etcd>) dies before
+anything is written or installed: K3s cannot go back from etcd to SQLite.
+Pass C<1> or leave it out.
+
+=item * C<cluster_init =E<gt> 1> against a server on SQLite
+(C<server/db/state.db>) is K3s' conversion to embedded etcd at the restart
+with C<cluster-init> that follows (K3s is restarted on every run, and with
+C<hold_running> for the changed C<config.yaml>): it is done, with a warning.
+There is no way back.
+
+=back
+
+A joining server keeps no C<cluster-init> and its datastore is not asked.
+
+  # The first K3s server, on embedded etcd
+  install_server(distribution => 'k3s', cluster_init => 1, tls_san => ['cp.example.com']);
+
 =item C<node_labels>
 
 Node labels applied at join time, as an arrayref of C<key=value> strings.
@@ -418,6 +461,9 @@ sub install_server {
   # What config.yaml holds is kept for an address not given (k100).
   my %addresses    = $dist->node_addresses(node_ip => $checked->{node_ip},
     node_external_ip => $checked->{node_external_ip});
+  # And the cluster-init it holds, when cluster_init is not given (k126).
+  my $cluster_init = $dist->cluster_init_to_write(cluster_init => $checked->{cluster_init},
+    server => $opts{server});
   my $server       = $opts{server};
   my $tls_san      = $opts{tls_san};
   my $node_labels  = $opts{node_labels};
@@ -433,7 +479,7 @@ sub install_server {
   # Write config.yaml
   _write_config($dist, $token, $server, $tls_san, $node_labels, $cilium,
     $node_name, $disable, $cluster_cidr, $kubeconfig_mode,
-    $addresses{node_ip}, $addresses{node_external_ip});
+    $addresses{node_ip}, $addresses{node_external_ip}, $cluster_init);
 
   # Write registries.yaml if configured
   if ($registries) {
@@ -456,7 +502,8 @@ sub install_server {
 
   my $checked = Rex::Rancher::Server::preflight_server(%opts);
   # { version => ..., install_method => 'script', cluster_cidr => ...,
-  #   kubeconfig_mode => ..., node_ip => [...], node_external_ip => undef }
+  #   kubeconfig_mode => ..., node_ip => [...], node_external_ip => undef,
+  #   cluster_init => undef }
 
 Everything L<install_server|/"install_server(%opts)"> checks before it writes or installs, with the
 same options and in the same order, and nothing else: it only reads the
@@ -469,7 +516,9 @@ exported.
 
 =item 1. the pure option checks: C<distribution>, C<install_method> (with
 C<version>), C<cluster_cidr>, C<kubeconfig_mode>, C<node_ip>,
-C<node_external_ip>, and with C<node_ip_from_route> the host in C<server>
+C<node_external_ip>, C<cluster_init> (with the distribution and C<server>,
+L<Rex::Rancher::Distribution/check_cluster_init>), and with
+C<node_ip_from_route> the host in C<server>
 (L<Rex::Rancher::Options/join_server_host>);
 
 =item 2. Cilium datapath state an earlier cluster left on a host without
@@ -486,7 +535,12 @@ under C<hold_running>, else C<version>;
 =item 5. the C<cluster-cidr> of a server already set up on the host
 (L<Rex::Rancher::Distribution/check_established_cluster_cidr>);
 
-=item 6. with C<node_ip_from_route>, C<server> and no C<node_ip>, the route
+=item 6. with C<cluster_init> given to a first K3s server, the datastore of
+a server already set up on the host: etcd with a false C<cluster_init> dies,
+SQLite with a true one warns of the conversion
+(L<Rex::Rancher::Distribution/check_cluster_init_datastore>);
+
+=item 7. with C<node_ip_from_route>, C<server> and no C<node_ip>, the route
 to the server (L<Rex::Rancher::Distribution/node_ip_from_route>), which
 never dies: what cannot be derived is left out, with a warning.
 
@@ -494,12 +548,15 @@ never dies: what cannot be derived is left out, with a warning.
 
 Dies as L<install_server|/"install_server(%opts)"> would. Returns a hashref: the C<version> this run
 installs (held, pinned, or C<undef> for the stable channel), the
-C<install_method>, the C<cluster_cidr>, the C<kubeconfig_mode>, and
+C<install_method>, the C<cluster_cidr>, the C<kubeconfig_mode>,
 C<node_ip> and C<node_external_ip> as arrayrefs of addresses (each C<undef>
 when not given; C<node_ip> the derived one with C<node_ip_from_route>), so
 a caller that only runs the checks sees the C<node_ip> an install would
-write. L<install_server|/"install_server(%opts)"> asks the route again and
-writes what it finds then.
+write, and C<cluster_init> as given: C<1>, C<0>, or C<undef> when not given
+(the C<cluster-init> an install keeps from C<config.yaml> then is read by
+L<install_server|/"install_server(%opts)"> itself).
+L<install_server|/"install_server(%opts)"> asks the route again and writes
+what it finds then.
 
 =cut
 
@@ -513,6 +570,9 @@ sub preflight_server {
     install_method => scalar Rex::Rancher::Options->resolve_install_method($opts{install_method}, $opts{version}),
     cluster_cidr   => scalar Rex::Rancher::Options->check_cluster_cidr($opts{cluster_cidr}),
     kubeconfig_mode => scalar Rex::Rancher::Options->check_kubeconfig_mode($opts{kubeconfig_mode}),
+    # k3s only, and only a first server (k126).
+    cluster_init   => scalar $dist->check_cluster_init(cluster_init => $opts{cluster_init},
+      server => $opts{server}),
     map { ( $_ => scalar Rex::Rancher::Options->check_node_addresses($_ => $opts{$_}) ) }
       qw( node_ip node_external_ip ),
   );
@@ -533,6 +593,9 @@ sub preflight_server {
   # would carry it and the service be restarted onto it (k67).
   $dist->check_established_cluster_cidr(cluster_cidr => $checked{cluster_cidr},
     cilium => ( exists $opts{cilium} ? $opts{cilium} : 1 ));
+  # Nor back from etcd to SQLite, which K3s cannot do (k126).
+  $dist->check_cluster_init_datastore(cluster_init => $checked{cluster_init},
+    server => $opts{server});
   # The last read, and one that never refuses: a refused host is not asked.
   # What it finds is this run's node_ip, as if given (k111).
   $checked{node_ip} = $dist->node_ip_from_route($route_host) if defined $route_host;
@@ -869,6 +932,44 @@ sub get_token {
   return $content;
 }
 
+=method server_datastore(%opts)
+
+  my $datastore = server_datastore(distribution => 'k3s');
+  # 'etcd', 'sqlite' or undef
+
+Which datastore the server set up on the host runs on, read only: C<etcd>
+when C</var/lib/rancher/rke2/server/db/etcd> (K3s:
+C</var/lib/rancher/k3s/server/db/etcd>) is a directory there; on K3s
+C<sqlite> when C</var/lib/rancher/k3s/server/db/state.db> is there instead;
+otherwise C<undef>: no server set up on the host (or a K3s server on an
+external datastore). RKE2 always runs embedded etcd, so it never answers
+C<sqlite>. Asked over the exec channel (C<test>, no SFTP); nothing on the
+host changes. One value, C<undef> included, in list context too.
+
+For a caller that compares what it wants with what the host runs, for
+instance C<cluster_init> (see L<install_server|/"install_server(%opts)">):
+C<sqlite> to C<etcd> is K3s' conversion at a restart with C<cluster-init>,
+C<etcd> to C<sqlite> is not possible.
+
+Options:
+
+=over
+
+=item C<distribution>
+
+C<rke2> (default) or C<k3s>. Anything else dies before the host is read.
+
+=back
+
+See L<Rex::Rancher::Distribution/datastore>.
+
+=cut
+
+sub server_datastore {
+  my (%opts) = @_;
+  return scalar Rex::Rancher::Distribution->new_for($opts{distribution})->datastore;
+}
+
 # Never rotate the token a control plane is already sealed with: the datastore
 # encryption key derives from it at bootstrap and is only re-checked at the
 # NEXT start, so a fresh token in config.yaml arms a fatal "bootstrap data
@@ -942,7 +1043,7 @@ sub _generate_token {
 sub _build_server_config {
   my ($dist, $token, $server, $tls_san, $node_labels, $cilium,
     $node_name, $disable, $cluster_cidr, $kubeconfig_mode,
-    $node_ip, $node_external_ip) = @_;
+    $node_ip, $node_external_ip, $cluster_init) = @_;
 
   my %config = (
     'token' => $token,
@@ -957,6 +1058,10 @@ sub _build_server_config {
   # cilium; every server of a cluster must carry the same one (RKE2 refuses
   # a join that differs). Without it rke2 keeps its own default, unwritten.
   $config{'cluster-cidr'} = $cluster_cidr if defined $cluster_cidr;
+
+  # Embedded etcd on a first k3s server; none on rke2, whose preflight
+  # refuses a true cluster_init (check_cluster_init).
+  %config = ( %config, %{ $dist->cluster_init_config // {} } ) if $cluster_init;
 
   # Packaged components to switch off. Undef means the distribution's
   # default_disable (rke2: ingress-nginx + traefik charts, unknown chart
@@ -1001,12 +1106,12 @@ sub _build_server_config {
 sub _write_config {
   my ($dist, $token, $server, $tls_san, $node_labels, $cilium,
     $node_name, $disable, $cluster_cidr, $kubeconfig_mode,
-    $node_ip, $node_external_ip) = @_;
+    $node_ip, $node_external_ip, $cluster_init) = @_;
 
   my $config =
     _build_server_config($dist, $token, $server, $tls_san, $node_labels, $cilium,
       $node_name, $disable, $cluster_cidr, $kubeconfig_mode,
-      $node_ip, $node_external_ip);
+      $node_ip, $node_external_ip, $cluster_init);
 
   my $config_file = $dist->config_file;
   Rex::Logger::info("Writing config to $config_file");
@@ -1221,7 +1326,8 @@ L<install_server|/"install_server(%opts)">) to leave room for Cilium and externa
 
 Both distributions use C</etc/rancher/E<lt>distE<gt>/config.yaml> with the
 same key names (C<token>, C<tls-san>, C<node-name>, C<node-label>,
-C<node-ip>, C<node-external-ip>, C<disable>, C<cni>, etc.). When
+C<node-ip>, C<node-external-ip>, C<disable>, C<cni>, etc.); C<cluster-init>
+(K3s, a first server with C<cluster_init>) has no RKE2 counterpart. When
 C<cilium =E<gt> 1> (the default), the distribution's own CNI is switched off
 so that Cilium is the only one: on RKE2 C<cni: none> and
 C<disable-kube-proxy: true>, on K3s C<flannel-backend: none>,

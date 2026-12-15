@@ -18,6 +18,9 @@ sub channel_url          { 'https://update.k3s.io/v1-release/channels/stable' }
 sub kubeconfig           { '/etc/rancher/k3s/k3s.yaml' }
 sub token_file           { '/var/lib/rancher/k3s/server/node-token' }
 sub server_token         { '/var/lib/rancher/k3s/server/token' }
+sub etcd_dir             { '/var/lib/rancher/k3s/server/db/etcd' }
+# kine's SQLite, K3s' datastore without cluster-init.
+sub sqlite_db            { '/var/lib/rancher/k3s/server/db/state.db' }
 sub binary               { 'k3s' }
 sub release_url          { 'https://github.com/k3s-io/k3s/releases/download' }
 sub artifact_dir         { '/tmp/k3s-artifacts' }
@@ -85,6 +88,10 @@ sub cilium_config {
     'cluster-cidr'           => $self->default_cluster_cidr,
   };
 }
+
+# Embedded etcd instead of SQLite, on a first server only (k126): a joining
+# server takes the datastore of the cluster it joins.
+sub cluster_init_config { { 'cluster-init' => JSON()->true } }
 
 # Cilium cuts the node ranges from its own pool, as kubernetes-ocp k178.
 sub default_ipam_mode { 'cluster-pool' }
@@ -175,7 +182,11 @@ running k3s is not restarted onto an unpinned new minor.
 With C<cilium> the server config gets C<flannel-backend: none>,
 C<disable-network-policy: true>, C<disable-kube-proxy: true> and
 C<cluster-cidr: 10.42.0.0/16> (K3s' own default, also Cilium's pool). K3s
-needs no C<PATH> line for a host NVIDIA runtime.
+needs no C<PATH> line for a host NVIDIA runtime. With C<cluster_init> a
+first server gets C<cluster-init: true> and runs on embedded etcd
+(C<server/db/etcd>) instead of SQLite (C<server/db/state.db>); see
+L<Rex::Rancher::Distribution/datastore>. The C<cluster-init> key and the
+datastore detection have not been run live through Rex::Rancher.
 
 The K3s path has been run live through Rex::Rancher in kubernetes-ocp:
 k3s v1.36.4+k3s1 on Debian 13, a fresh control plane with a joined worker,

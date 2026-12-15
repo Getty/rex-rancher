@@ -227,8 +227,9 @@ subtest 'preflight_server / preflight_agent' => sub {
   is_deeply( Rex::Rancher::Server::preflight_server( hold_running => 1, version => 'v1.31.0+rke2r1',
       cluster_cidr => '10.42.0.0/16', kubeconfig_mode => '0640', node_ip => '10.0.0.5,fd00::5' ),
     { version => 'v1.30.4+rke2r1', install_method => 'script', cluster_cidr => '10.42.0.0/16',
-      kubeconfig_mode => '0640', node_ip => [ '10.0.0.5', 'fd00::5' ], node_external_ip => undef },
-    'server: the version, install method, cluster-cidr, kubeconfig mode and node addresses this run uses' );
+      kubeconfig_mode => '0640', node_ip => [ '10.0.0.5', 'fd00::5' ], node_external_ip => undef,
+      cluster_init => undef },
+    'server: the version, install method, cluster-cidr, kubeconfig mode, node addresses and cluster_init this run uses' );
 
   local @nodes = ( cp_node('v1.31.2+k3s1') );
   reset_host( pid => 0, installed => 'v1.30.4+k3s1' );

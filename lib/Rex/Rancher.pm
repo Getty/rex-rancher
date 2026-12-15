@@ -77,7 +77,8 @@ the same options and in the same order
 (L<Rex::Rancher::Server/preflight_server>): Cilium datapath state an earlier
 cluster left on a host without RKE2 or K3s, the version skew against the
 running server or installed binary (with C<hold_running> against the held
-version), and the C<cluster-cidr> of a server already set up there. Any of
+version), the C<cluster-cidr> of a server already set up there, and with
+C<cluster_init> on K3s its datastore. Any of
 them dies there, with nothing on the host changed: no packages, no swap or
 kernel module change, no GPU driver, no reboot. With C<node_ip_from_route>
 the route to the join server is read last, which never dies. These only
@@ -346,6 +347,19 @@ than the one it runs with (C<10.42.0.0/16> when none is configured), given
 or defaulted, dies before the node is prepared (see above), as
 L<Rex::Rancher::Server/install_server> does before it writes or installs
 anything.
+
+=item C<cluster_init>
+
+K3s only: if true, the first server runs on embedded etcd instead of SQLite
+(C<cluster-init: true> in C<config.yaml>), passed to
+L<Rex::Rancher::Server/install_server>. True on RKE2 (always embedded etcd)
+or together with C<server> (a joining server takes the cluster's datastore)
+dies before the node is touched. A re-run without it keeps the
+C<cluster-init> C<config.yaml> holds; C<0> against a server already on
+etcd dies before the node is prepared (K3s cannot go back to SQLite); C<1>
+against one on SQLite converts it to etcd, with a warning. Default: nothing
+written. L<Rex::Rancher::Server/server_datastore> tells which datastore a
+host runs on.
 
 =item C<ipam_mode>
 

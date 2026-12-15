@@ -1,6 +1,14 @@
 Revision history for Rex-Rancher
 
 {{$NEXT}}
+  - New option cluster_init for install_server and rancher_deploy_server:
+    the first K3s server runs on embedded etcd instead of SQLite. Dies
+    before the host is touched on RKE2 or together with server. A re-run
+    without it keeps the cluster-init config.yaml holds; cluster_init => 0
+    against a server on etcd dies, cluster_init => 1 against SQLite
+    converts it with a warning. preflight_server returns cluster_init.
+  - New server_datastore in Rex::Rancher::Server: read-only, 'etcd',
+    'sqlite' (K3s) or undef for the server set up on the host.
   - New release_suffix names the RKE2/K3s distribution a complete Kubernetes
     version's release suffix belongs to, or none.
   - Requires IO::K8s 1.114 and Kubernetes::REST 1.115. Recommends
