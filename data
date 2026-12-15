@@ -1,0 +1,35 @@
+---
+claimed_at: 2026-12-15T02:44:39Z
+claimed_by: rex-rancher-release-manager
+class: standard
+completed: 2026-12-15T02:44:32Z
+created: 2026-12-15T02:18:01Z
+id: 126
+priority: high
+started: 2026-12-15T02:21:31Z
+status: done
+tags:
+- server
+- k3s
+- etcd
+- escalated-from:kubernetes-ocp#490
+title: 'install_server: a cluster_init option for K3s (embedded etcd on the first
+  server)'
+updated: 2026-12-15T02:44:39Z
+---
+
+WHY: OCP (kubernetes-ocp k490) gets an ocp.yaml switch kubernetes.etcd for K3s. With it true, the first K3s server must start with cluster-init so the cluster runs embedded etcd instead of SQLite (k3s default without cluster-init). etcd is what etcd-snapshot save/restore and several K3s servers need. install_server has no way to put cluster-init into config.yaml today: _write_config/_build_server_config take a fixed list of keys, and OCP must not work around the library (it writes config.yaml only through install_server).
+
+WANT
+- install_server(cluster_init => 1): config.yaml of a K3s server gets cluster-init: true. Only meaningful without server (the first server); with server set it is refused or ignored -- say which in POD.
+- On rke2 the option is refused (RKE2 always runs etcd; there is no such key) or a documented no-op -- pick one and document it.
+- preflight_server checks it with the other pure option checks.
+- Optional but useful for the caller: a read-only way to tell whether an established K3s server runs on etcd or SQLite (e.g. server/db/etcd vs server/db/state.db), so OCP can report drift when ocp.yaml and the host disagree. false -> true is the documented K3s conversion (restart with cluster-init); true -> false is not possible.
+
+DONE WHEN: t/ for the generated config.yaml on k3s with and without cluster_init and for the rke2 case; POD; released to CPAN so OCP can pin it.
+
+2026-12-15 02:40 Implemented: install_server/rancher_deploy_server option cluster_init (k3s first server -> cluster-init: true; true dies on rke2 and with server, pure, before host; re-run without it keeps config.yaml's cluster-init; 0 on an etcd host dies in preflight; 1 on SQLite converts with a warning). New exported server_datastore(distribution) -> 'etcd'|'sqlite'|undef, host read in Distribution->datastore (etcd_dir/sqlite_db per class: server/db/etcd, k3s server/db/state.db). Distribution methods for k127/k128: datastore, etcd_dir, sqlite_db, cluster_init_config, check_cluster_init, check_cluster_init_datastore, cluster_init_to_write. preflight_server: pure check in step 1, datastore check as new step 6 (before node_ip_from_route, which stays the last read and never refuses), returns cluster_init. Decision beyond the brief: the etcd->SQLite refusal and the config.yaml keep apply to a first server only; a joining server (server given) with cluster_init => 0 is not refused and keeps no cluster-init (its datastore is the cluster's). Tests: new t/cluster-init.t, extended t/server-config.t, t/server-options.t; t/deploy-preflight.t's exact hashref claim gains cluster_init => undef. prove -lr t/: 51 files, 1860 tests, PASS. Unverified live: nothing deployed. Drift for the main agent: skill rex-rancher-core's module table (Server exports) and pipeline step 3 do not mention server_datastore / the datastore preflight check.
+
+ready for review
+
+2026-12-15 02:44 Committed as fdcbf96 on branch worktree-etcd-k126-k128. Suite green on the exact tree (Files=51, Tests=1860); deploy behaviour unverified live.
