@@ -1,6 +1,15 @@
 Revision history for Rex-Rancher
 
 {{$NEXT}}
+  - New Rex::Rancher::Etcd: save_etcd_snapshot takes an etcd snapshot on an
+    RKE2 or K3s server with the distribution's own etcd-snapshot, always
+    locally (S3 off for that save), and returns the path of the file it
+    wrote; fetch_etcd_snapshot streams that file to a filehandle or code ref
+    without SFTP or a temporary file and checks it against the host's
+    sha256sum (on a die, discard what was received); delete_etcd_snapshot
+    removes it on the host. K3s on SQLite and a host without a server on
+    etcd are refused, a path outside the snapshot directory or a symlink is
+    never read or deleted. etcd-snapshot-dir from config.yaml is honoured.
   - New option cluster_init for install_server and rancher_deploy_server:
     the first K3s server runs on embedded etcd instead of SQLite. Dies
     before the host is touched on RKE2 or together with server. A re-run

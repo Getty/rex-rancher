@@ -1365,7 +1365,7 @@ is detected and the NVIDIA plugin is deployed (see C<gpu_setup> above).
 
 =head1 SEE ALSO
 
-L<Rex>, L<Rex::LibSSH>, L<Rex::GPU>, L<Rex::Rancher::K8s>,
+L<Rex>, L<Rex::LibSSH>, L<Rex::GPU>, L<Rex::Rancher::K8s>, L<Rex::Rancher::Etcd>,
 L<Kubernetes::REST>, L<IO::K8s>
 
 =cut

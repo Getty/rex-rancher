@@ -19,6 +19,8 @@ sub kubeconfig           { '/etc/rancher/k3s/k3s.yaml' }
 sub token_file           { '/var/lib/rancher/k3s/server/node-token' }
 sub server_token         { '/var/lib/rancher/k3s/server/token' }
 sub etcd_dir             { '/var/lib/rancher/k3s/server/db/etcd' }
+# etcd-snapshot's default without etcd-snapshot-dir (${data-dir}/server/db/snapshots).
+sub default_etcd_snapshot_dir { '/var/lib/rancher/k3s/server/db/snapshots' }
 # kine's SQLite, K3s' datastore without cluster-init.
 sub sqlite_db            { '/var/lib/rancher/k3s/server/db/state.db' }
 sub binary               { 'k3s' }

@@ -1342,6 +1342,6 @@ C<registries.yaml> may hold registry credentials.
 =head1 SEE ALSO
 
 L<Rex::Rancher>, L<Rex::Rancher::Node>, L<Rex::Rancher::Agent>,
-L<Rex::Rancher::Cilium>, L<Rex::Rancher::K8s>, L<Rex>
+L<Rex::Rancher::Cilium>, L<Rex::Rancher::K8s>, L<Rex::Rancher::Etcd>, L<Rex>
 
 =cut

@@ -21,6 +21,8 @@ sub kubeconfig           { '/etc/rancher/rke2/rke2.yaml' }
 sub token_file           { '/var/lib/rancher/rke2/server/node-token' }
 sub server_token         { '/var/lib/rancher/rke2/server/token' }
 sub etcd_dir             { '/var/lib/rancher/rke2/server/db/etcd' }
+# etcd-snapshot's default without etcd-snapshot-dir (${data-dir}/server/db/snapshots).
+sub default_etcd_snapshot_dir { '/var/lib/rancher/rke2/server/db/snapshots' }
 # Always embedded etcd: no SQLite, no cluster-init.
 sub sqlite_db            { undef }
 sub binary               { 'rke2' }

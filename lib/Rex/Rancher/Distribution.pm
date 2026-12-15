@@ -157,6 +157,12 @@ The data directory of the server's embedded etcd:
 C</var/lib/rancher/rke2/server/db/etcd> /
 C</var/lib/rancher/k3s/server/db/etcd>. See L</datastore>.
 
+=method default_etcd_snapshot_dir
+
+Where C<etcd-snapshot save> writes its file when no C<etcd-snapshot-dir> is
+configured: C</var/lib/rancher/rke2/server/db/snapshots> /
+C</var/lib/rancher/k3s/server/db/snapshots>. See L</etcd_snapshot_dir>.
+
 =method sqlite_db
 
 The SQLite database of a K3s server without embedded etcd,
@@ -1099,8 +1105,11 @@ sub check_established_cluster_cidr {
 
 # config.yaml if there, then the drop-ins k3s' configfilearg (RKE2 uses it
 # too) takes: no directories, .yaml/.yml in any case, in os.ReadDir order.
+# $unknown turns what went wrong into the die message (default: the
+# cluster-cidr's).
 sub _server_config_files {
-  my ( $self ) = @_;
+  my ( $self, $unknown ) = @_;
+  $unknown //= sub { $self->_cluster_cidr_unknown(@_) };
   my $config  = $self->config_file;
   my $dropins = $config.'.d';
   my @files;
@@ -1110,16 +1119,17 @@ sub _server_config_files {
   return @files unless $? == 0;
   my $out = Rex::Commands::Run::run('find '.$self->_shell_quote($dropins)
     .' -mindepth 1 -maxdepth 1 ! -type d', auto_die => 0);
-  die $self->_cluster_cidr_unknown("Could not list $dropins (find exited ".($? >> 8).")")
+  die $unknown->("Could not list $dropins (find exited ".($? >> 8).")")
     unless $? == 0;
   push @files, sort grep { /\.ya?ml\z/i } split /\n/, $out // '';
   return @files;
 }
 
 sub _read_server_config {
-  my ( $self, $file ) = @_;
+  my ( $self, $file, $unknown ) = @_;
+  $unknown //= sub { $self->_cluster_cidr_unknown(@_) };
   my $content = Rex::Commands::Run::run('cat '.$self->_shell_quote($file), auto_die => 0);
-  die $self->_cluster_cidr_unknown("Could not read $file (cat exited ".($? >> 8).")")
+  die $unknown->("Could not read $file (cat exited ".($? >> 8).")")
     unless $? == 0;
   # Repeated keys are allowed, the last one wins, as in the distributions.
   # Never the parser's message: it quotes the line, which may be the token's.
@@ -1130,11 +1140,11 @@ sub _read_server_config {
     1;
   }) {
     my ($line) = ($@ // '') =~ /^Line\s*:\s*(\d+)/m;
-    die $self->_cluster_cidr_unknown("Could not parse $file as YAML"
+    die $unknown->("Could not parse $file as YAML"
       . ( defined $line ? " (line $line)" : '' ));
   }
   my $config = $docs[0] // {};
-  die $self->_cluster_cidr_unknown("$file is not a YAML mapping") unless ref $config eq 'HASH';
+  die $unknown->("$file is not a YAML mapping") unless ref $config eq 'HASH';
   return $config;
 }
 
@@ -1182,6 +1192,46 @@ sub datastore {
   Rex::Commands::Run::run('test -e '.$self->_shell_quote($sqlite), auto_die => 0)
     if defined $sqlite;
   return defined $sqlite && $? == 0 ? 'sqlite' : undef;
+}
+
+=method etcd_snapshot_dir
+
+  my $dir = $dist->etcd_snapshot_dir;
+
+The directory C<etcd-snapshot save> writes to on the host:
+C<etcd-snapshot-dir> as L</config_file> and its C<config.yaml.d> drop-ins
+set it (merged as for L</established_cluster_cidr>: the last one wins),
+else L</default_etcd_snapshot_dir>. Repeated and trailing slashes are
+dropped. Read over the exec channel (C<cat>, no SFTP); nothing on the host
+changes. A file that cannot be read or parsed, or is not a YAML mapping,
+and an C<etcd-snapshot-dir> that is not an absolute path or holds a C<.> or
+C<..> component, die naming the file, never its content (C<config.yaml>
+holds the join token). A C<data-dir> in C<config.yaml> is not followed, as
+nowhere in this distribution.
+
+=cut
+
+sub etcd_snapshot_dir {
+  my ( $self ) = @_;
+  my $unknown = sub {
+    "$_[0], so the etcd snapshot directory of the ".$self->name." server on this host is "
+      . "unknown. Nothing was changed.\n";
+  };
+  my ( $dir, $from );
+  for my $file ($self->_server_config_files($unknown)) {
+    my $config = $self->_read_server_config($file, $unknown);
+    next unless exists $config->{'etcd-snapshot-dir'};
+    my $value = $config->{'etcd-snapshot-dir'};
+    die $unknown->("$file: etcd-snapshot-dir is not a string") if !defined $value || ref $value;
+    ( $dir, $from ) = ( $value, $file );
+  }
+  # An empty value is the distribution's default, as in RKE2/K3s.
+  return $self->default_etcd_snapshot_dir unless defined $dir && length $dir;
+  ( my $clean = $dir ) =~ s{/+}{/}g;
+  $clean =~ s{(?<=.)/\z}{};
+  die $unknown->("$from: etcd-snapshot-dir $dir is not an absolute path without . or ..")
+    unless $clean =~ m{\A/} && $clean !~ m{(?:\A|/)\.\.?(?:/|\z)};
+  return $clean;
 }
 
 =method check_cluster_init
