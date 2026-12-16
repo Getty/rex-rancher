@@ -1,0 +1,16 @@
+---
+class: standard
+created: 2026-12-16T02:08:09Z
+id: 130
+priority: medium
+status: backlog
+tags:
+- etcd
+- snapshot
+- escalated-from:kubernetes-ocp#483
+title: 'save_etcd_snapshot: a save that fails after writing leaves snapshot files
+  the caller cannot name'
+updated: 2026-12-16T02:08:09Z
+---
+
+Found 2026-12-16 by kubernetes-ocp k483 (OCP etcd snapshot, which must leave no plaintext snapshot on the host). When Rex::Rancher::Etcd::save_etcd_snapshot fails after the save command already ran -- more than one new file, or a non-zero exit after it wrote one -- the files stay in the snapshot dir and their paths appear only in the error text. A caller that must remove every copy cannot do so reliably. Options: return or carry the paths in a structured error (an exception object with ->paths), or delete what the failed save wrote before dying. Done: a failed save either leaves nothing behind or hands the caller the exact paths; t/ covers both shapes.
