@@ -537,9 +537,19 @@ is( $sent->{initContainers}[0]{image}, $digest, '... on the init container sent'
 is( $sent->{containers}[0]{image}, 'docker.io/rocm/k8s-gpu-dra-driver:v1.0.1', '... the plugin image untouched' );
 
 {
+  # By kind and name: the policy and its binding share a name.
+  my %collection = (
+    ServiceAccount                   => $SA,
+    ClusterRole                      => $CR,
+    ClusterRoleBinding               => $CRB,
+    ValidatingAdmissionPolicy        => $VAP,
+    ValidatingAdmissionPolicyBinding => $VAPB,
+    DeviceClass                      => $DC,
+    DaemonSet                        => $DS,
+  );
   local %stored = map {
     my $path = $_;
-    my ($spec) = grep { $path =~ m{/\Q$_->[1]{metadata}{name}\E\z} } @specs;
+    my ($spec) = grep { $path eq "$collection{ $_->[0] }/$_->[1]{metadata}{name}" } @specs;
     ( $path => { apiVersion => 'x', kind => $spec->[0], %{ $spec->[1] } } );
   } @OBJECTS;
   ok( run_api( deploy => '1.36' ), 'all there already: deployed' ) or diag $@;
