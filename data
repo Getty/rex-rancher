@@ -1,0 +1,15 @@
+---
+class: standard
+created: 2026-12-19T07:24:10Z
+id: 131
+priority: medium
+status: backlog
+tags:
+- tests
+- openbsd
+- cpantesters
+title: 't/uninstall.t fails on OpenBSD: /bin/sh finds no printf'
+updated: 2026-12-19T07:24:10Z
+---
+
+CPAN Testers, Rex-Rancher 0.004, OpenBSD amd64 perl 5.38.5 (GUID c606eefe-ce65-11f1-9626-9e4d7ca4c2ed): t/uninstall.t test 6 fails (lines 411, 413, 422, 425, 453, 461, 508, 510); the log shows "/bin/sh: printf: not found" and iptables-restore is never called. Uninstall.pm (around lines 704-708) runs printf in the generated script. Suspected, not reproduced: OpenBSD ksh has no printf builtin, and the test runs the script with a PATH that holds only the stub directory. Main still has the same shape (uninstall.t grew since 0.004, printf unresolved). First read the PATH setup in t/uninstall.t, then fix the test (or the script) so it does not depend on a builtin printf. The other 0.004 cause (t/eg-lan-rexfile.t without Rex::LibSSH) is fixed on main by 913bcad.
