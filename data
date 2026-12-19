@@ -1,0 +1,30 @@
+---
+class: standard
+completed: 2026-12-19T17:28:03Z
+created: 2026-12-19T14:06:45Z
+id: 132
+priority: high
+started: 2026-12-19T14:07:21Z
+status: done
+tags:
+- test
+- release
+title: 't/amd-dra-driver.t: fixture stores the policy under the binding path'
+updated: 2026-12-19T17:28:03Z
+---
+
+Release-blocking: t/amd-dra-driver.t fails in every smoke run (local, 32int, ld/quadmath, machamp, machoke) against IO-K8s 1.114.
+
+Cause (hub smoke analysis): the "all there already" fixture (around line 540-544) picks the stored object by name only:
+  my ($spec) = grep { $path =~ m{/\Q$_->[1]{metadata}{name}\E\z} } @specs;
+ValidatingAdmissionPolicy and ValidatingAdmissionPolicyBinding share the name resourceslices-policy-k8s-gpu-dra-driver, so the binding path gets the policy spec. IO::K8s now enforces the OpenAPI required fields, so Kubernetes::REST dies with "Missing required arguments: policyName, validationActions"; the binding PUT is missing and the test aborts after 86.
+
+The code is right: lib/Rex/Rancher/K8s.pm sets policyName and validationActions.
+
+Fix: match the stored object by kind as well as name (or build the path -> spec map from @OBJECTS/@specs). Test only; Changes entry under {{$NEXT}} not needed unless the maintainer wants one. Check: t/amd-dra-driver.t green against the io-k8s-p5 and kubernetes-rest checkouts; red before the fix.
+
+2026-12-19 14:12 Red reproduced before the edit: t/amd-dra-driver.t dies after 86 with 'Missing required arguments: policyName, validationActions' (Kubernetes::REST line 1819) against the io-k8s-p5 and kubernetes-rest checkouts. Fix (test only): the 'all there already' fixture now picks the stored spec by kind AND name, through a kind -> collection-path map built from the test's own path constants. t/amd-dra-driver.t green, 140 tests. lib/ untouched. Full suite and dzil test running.
+
+2026-12-19 14:18 Verified (with the sibling checkouts prepended to PERL5LIB): t/amd-dra-driver.t 140/140; prove -lr t/ 54 files, 1930 tests, PASS; dzil test 56 files, 1943 tests, PASS, t/release-changes_has_content.t skipped (release-candidate only). Diff: t/amd-dra-driver.t only. Uncommitted, left for the release-manager.
+
+Fixed on branch k132 (d843e7d, not merged into main): the 'all there already' fixture in t/amd-dra-driver.t now matches the stored object by kind and name; lib/ unchanged. Red before (HEAD version of the test: dies after 86, 'Missing required arguments: policyName, validationActions'), green after (140 tests). prove -lr t/ 54 files/1930 PASS, dzil test 56 files/1943 PASS (release-changes_has_content.t skipped, release-only); run against the io-k8s-p5/kubernetes-rest/rex-gpu/rex-libssh/p5-net-libssh checkouts. No Changes entry.
