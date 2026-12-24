@@ -1,0 +1,17 @@
+---
+class: standard
+completed: 2026-12-24T08:57:13Z
+created: 2026-12-24T08:38:31Z
+id: 133
+priority: high
+started: 2026-12-24T08:38:55Z
+status: done
+title: 'Exit codes: $? >> 8 is 0 for every failure unless the connection is Rex::LibSSH'
+updated: 2026-12-24T08:57:13Z
+---
+
+Rex leaves the plain exit code in $? (Rex 1.16.1: Interface/Exec/Local.pm and OpenSSH.pm shift it themselves, Helper/SSH2.pm sets exit_status); only Rex::LibSSH sets it shifted by 8. Code that reads $? >> 8 sees 0 for every failure on the other three. Uninstall.pm reports a failed uninstall as done and an unfinished Cilium probe as a clean host; error texts say "exited 0".
+
+Read the exit code in one place that knows both forms, use it wherever the code itself matters, and test both forms. `$? == 0` and `$? != 0` are fine as they are.
+
+Rex::Rancher::ExitStatus::exit_code an allen Stellen; t/exit-status.t mit beiden Formen und echtem lokalem Exec. prove -j4 -lr t/ grün (56 Dateien). Net::SSH2 liefert bei Signal/Abbruch 0 (nur berichtet). Befund für neue Karte: find über config.yaml.d (Distribution.pm:1172) ohne -H. Uncommittet im Worktree nacht.
