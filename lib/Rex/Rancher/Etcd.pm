@@ -10,6 +10,8 @@ use MIME::Base64 qw( decode_base64 encode_base64 );
 use Rex::Commands::Run ();
 use Rex::Logger ();
 use Rex::Rancher::Distribution;
+use Rex::Rancher::Etcd::SnapshotError;
+use Rex::Rancher::ExitStatus ();
 use Scalar::Util qw( openhandle );
 
 require Rex::Exporter;
@@ -100,6 +102,21 @@ C<--etcd-s3=false>, which turns S3 off for this one save even when
 C<config.yaml> configures C<etcd-s3>. Scheduled snapshots and their S3
 uploads are not affected.
 
+A failure once the save command was sent may leave snapshot files on the
+host. It dies then with a L<Rex::Rancher::Etcd::SnapshotError>, which
+stringifies to the error text and whose C<paths> names the C<NAME-*> files
+that are new in the snapshot directory, or says that they are unknown. That
+is a snapshot of the directory, not a proof of what this save wrote: another
+save of the same name (scheduled, or running in parallel) may have
+contributed a file, and after a client timeout the server may still be
+writing. Check that before deleting anything.
+
+When the server fails a save, C<rke2>/C<k3s> print only an
+C<etcd-snapshot error ID> and keep the reason in the server's log. A save
+refused because another one is running cannot then be told from one that
+failed after writing its file, so C<paths> is unknown. The error's
+C<new_files> and its text still name the new files, for looking at them.
+
 The path is found, not guessed: the snapshot directory
 (L<Rex::Rancher::Distribution/etcd_snapshot_dir>: C<etcd-snapshot-dir> from
 C<config.yaml> and its drop-ins, else
@@ -130,11 +147,14 @@ the host is K3s on SQLite (it has no etcd: start the first server with
 C<cluster_init =E<gt> 1>, see L<Rex::Rancher::Server/install_server>), when
 there is no server on embedded etcd there at all (see
 L<Rex::Rancher::Server/server_datastore>), and when the snapshot directory
-cannot be determined. After it, when the command exits non-zero (the
-message carries the last lines of its output), or when not exactly one new
-C<NAME-*> file turned up (none, or several, named in the message: a
-scheduled snapshot of the same name at the same moment, a file of the same
-name and second that was overwritten). Nothing is cleaned up in that case.
+cannot be determined. After it, with a
+L<Rex::Rancher::Etcd::SnapshotError>: when the command exits non-zero (the
+message carries the last lines of its output), when the snapshot directory
+cannot be listed, when the connection fails while the command runs, or when
+not exactly one new C<NAME-*> file turned up (none, or several, named in the
+message: a scheduled snapshot of the same name at the same moment, a file of
+the same name and second that was overwritten). Nothing is deleted on the
+host in any of these cases.
 
 =cut
 
@@ -148,21 +168,48 @@ sub save_etcd_snapshot {
   my %before = map { $_ => 1 } _list_snapshots($dir, $name);
 
   Rex::Logger::info('Saving etcd snapshot '.$name.' on the '.$dist->label.' server in '.$dir);
-  my $out = Rex::Commands::Run::run(_etcd_snapshot_cmd($dist, 'save', '--name '._quote($name)).' 2>&1',
-    auto_die => 0);
-  die $dist->binary.' etcd-snapshot save exited '.( $? >> 8 ).', no snapshot taken:'."\n"
-    . _tail($out) unless $? == 0;
+  # From here on a snapshot file may be on the host: every die carries what
+  # is known about it (k130).
+  my ( $out, $status );
+  eval {
+    $out = Rex::Commands::Run::run(_etcd_snapshot_cmd($dist, 'save', '--name '._quote($name)).' 2>&1',
+      auto_die => 0);
+    $status = $?;
+    1;
+  } or _die_save("$@");    # it may still be writing: nothing to list yet
 
-  my @new = grep { !$before{$_} } _list_snapshots($dir, $name);
-  die 'No new snapshot file '.$name.'-* in '.$dir.' after '.$dist->binary.' etcd-snapshot save'
-    . ' (is etcd-snapshot-dir in config.yaml what the running server was started with?)'."\n"
-    unless @new;
-  die 'More than one new snapshot file '.$name.'-* in '.$dir.' after '.$dist->binary
-    . ' etcd-snapshot save, so which one this save wrote is unknown: '.join(', ', @new)."\n"
-    if @new > 1;
+  # undef when the listing itself fails, never an empty list
+  my $new = eval { [ grep { !$before{$_} } _list_snapshots($dir, $name) ] };
+  my $list_error = $@;
 
-  Rex::Logger::info('Saved etcd snapshot '.$new[0]);
-  return $new[0];
+  if ($status) {
+    my $message = $dist->binary.' etcd-snapshot save exited '.Rex::Rancher::ExitStatus::exit_code($status)
+      . ', no snapshot taken:'."\n"._tail($out);
+    # A failure in the server comes back as "etcd-snapshot error ID NNNNN"
+    # only, the reason is in its log (k3s v1.37.3, pkg/util/apierrors.go):
+    # a save refused because another one runs looks like one that failed
+    # after writing, so no new file is known to be this save's (k130).
+    if ( $out =~ /etcd-snapshot error ID/ ) {
+      _die_save($message.'The server gives only an error ID (its log has the reason), so whether a'
+        . ' new file is this save\'s cannot be told. '
+        . ( !$new ? 'The directory '.$dir.' could not be listed.'
+          : @{$new} ? 'New '.$name.'-* files in '.$dir.', of unknown origin: '.join(', ', @{$new})
+          : 'No new '.$name.'-* file in '.$dir.' was listed.' )."\n",
+        new_files => $new);
+    }
+    _die_save($message, paths => $new, new_files => $new);
+  }
+  _die_save("$list_error") unless $new;
+  # Exit 0 and nothing new: the file is somewhere else, not nowhere.
+  _die_save('No new snapshot file '.$name.'-* in '.$dir.' after '.$dist->binary.' etcd-snapshot save'
+    . ' (is etcd-snapshot-dir in config.yaml what the running server was started with?)'."\n",
+    new_files => $new) unless @{$new};
+  _die_save('More than one new snapshot file '.$name.'-* in '.$dir.' after '.$dist->binary
+    . ' etcd-snapshot save, so which one this save wrote is unknown: '.join(', ', @{$new})."\n",
+    paths => $new, new_files => $new) if @{$new} > 1;
+
+  Rex::Logger::info('Saved etcd snapshot '.$new->[0]);
+  return $new->[0];
 }
 
 =method fetch_etcd_snapshot(%opts)
@@ -308,7 +355,7 @@ sub delete_etcd_snapshot {
   Rex::Logger::info('Deleting etcd snapshot '.$path);
   my $out  = Rex::Commands::Run::run(_etcd_snapshot_cmd($dist, 'delete', _quote($file)).' 2>&1',
     auto_die => 0);
-  my $exit = $? >> 8;
+  my $exit = Rex::Rancher::ExitStatus::exit_code($?);
   Rex::Commands::Run::run('test -e '._quote($path).' || test -L '._quote($path), auto_die => 0);
   die 'The etcd snapshot '.$path.' is still there after '.$dist->binary.' etcd-snapshot delete'
     . ' (exited '.$exit.'):'."\n"._tail($out) if $? == 0;
@@ -424,7 +471,7 @@ sub upload_etcd_snapshot {
   # 0600 from the moment it exists; set -C: never someone else's file.
   my $tmp = $dir.'/.'.$name.'.upload-'.sprintf('%04x%08x', $$ & 0xffff, int rand 0xffffffff);
   my $out = Rex::Commands::Run::run('umask 077 && set -C && : > '._quote($tmp), auto_die => 0);
-  die 'Could not create '.$tmp.' (exited '.( $? >> 8 ).'). Nothing was uploaded:'."\n"._tail($out)
+  die 'Could not create '.$tmp.' (exited '.Rex::Rancher::ExitStatus::exit_code($?).'). Nothing was uploaded:'."\n"._tail($out)
     unless $? == 0;
 
   Rex::Logger::info('Uploading etcd snapshot '.$name.' to '.$dir);
@@ -453,7 +500,7 @@ sub upload_etcd_snapshot {
     die 'The sha256 of what from delivered ('.$sent.') is not the sha256 given ('.$given.'):'
       . ' it is not the snapshot expected'."\n" if defined $given && $given ne $sent;
     $out = Rex::Commands::Run::run('mv -T -- '._quote($tmp).' '._quote($target), auto_die => 0);
-    die 'Could not move '.$tmp.' to '.$target.' (exited '.( $? >> 8 ).'):'."\n"._tail($out)
+    die 'Could not move '.$tmp.' to '.$target.' (exited '.Rex::Rancher::ExitStatus::exit_code($?).'):'."\n"._tail($out)
       unless $? == 0;
     { path => $target, size => $size, sha256 => $sent };
   };
@@ -548,7 +595,7 @@ sub reset_etcd_cluster {
   my $out = Rex::Commands::Run::run('timeout -k '.RESET_KILL_AFTER.' '.$timeout.' '.$bin
     . ' server --cluster-reset --cluster-reset-restore-path='._quote($path).' --etcd-s3=false 2>&1',
     auto_die => 0);
-  my $exit = $? >> 8;
+  my $exit = Rex::Rancher::ExitStatus::exit_code($?);
   $out //= '';
 
   if ( $out =~ RESET_DONE ) {
@@ -646,7 +693,7 @@ sub wipe_etcd_db {
   unless ( $backup ) {
     Rex::Logger::info('Removing '.$db);
     my $out = Rex::Commands::Run::run('rm -rf -- '._quote($db), auto_die => 0);
-    die 'Could not remove '.$db.' (exited '.( $? >> 8 ).'):'."\n"._tail($out) unless $? == 0;
+    die 'Could not remove '.$db.' (exited '.Rex::Rancher::ExitStatus::exit_code($?).'):'."\n"._tail($out) unless $? == 0;
     return undef;
   }
 
@@ -655,7 +702,7 @@ sub wipe_etcd_db {
     . ' is unchanged.'."\n" if _exists($to);
   Rex::Logger::info('Moving '.$db.' to '.$to);
   my $out = Rex::Commands::Run::run('mv -T -- '._quote($db).' '._quote($to), auto_die => 0);
-  die 'Could not move '.$db.' to '.$to.' (exited '.( $? >> 8 ).'):'."\n"._tail($out)
+  die 'Could not move '.$db.' to '.$to.' (exited '.Rex::Rancher::ExitStatus::exit_code($?).'):'."\n"._tail($out)
     unless $? == 0;
   return $to;
 }
@@ -709,15 +756,34 @@ sub _require_etcd {
     . ' no etcd to snapshot. Nothing was changed.'."\n";
 }
 
+# The die of a save_etcd_snapshot that may have left files. new_files: what
+# the listing after the save showed; paths: what of it is this save's. Either
+# is left out, or undef, when unknown.
+sub _die_save {
+  my ( $message, %files ) = @_;
+  die Rex::Rancher::Etcd::SnapshotError->new(
+    message => $message,
+    map { $files{$_} ? ( $_ => [ @{ $files{$_} } ] ) : () } qw( paths new_files ),
+  );
+}
+
 # The NAME-* regular files in $dir, as absolute paths; none while $dir is
 # not there (K3s creates its default directory at the first save).
 sub _list_snapshots {
   my ( $dir, $name ) = @_;
   Rex::Commands::Run::run('test -d '._quote($dir), auto_die => 0);
-  return unless $? == 0;
-  my $out = Rex::Commands::Run::run('find '._quote($dir)
+  unless ( $? == 0 ) {
+    # "no" only when the host says so: a test that could not run is no
+    # empty directory. Asked, not read from $?, whose shape differs
+    # between Rex's connection types.
+    Rex::Commands::Run::run('test ! -d '._quote($dir), auto_die => 0);
+    die 'Could not list '.$dir.' (test -d failed)'."\n" unless $? == 0;
+    return;
+  }
+  # -H: a snapshot directory that is a symlink is listed, not taken as empty.
+  my $out = Rex::Commands::Run::run('find -H '._quote($dir)
     .' -mindepth 1 -maxdepth 1 -type f -name '._quote($name.'-*'), auto_die => 0);
-  die 'Could not list '.$dir.' (find exited '.( $? >> 8 ).')'."\n" unless $? == 0;
+  die 'Could not list '.$dir.' (find exited '.Rex::Rancher::ExitStatus::exit_code($?).')'."\n" unless $? == 0;
   return grep { length } split /\n/, $out // '';
 }
 
@@ -731,7 +797,7 @@ sub _etcd_snapshot_cmd {
 sub _remote_size {
   my ( $path ) = @_;
   my $out = Rex::Commands::Run::run('stat -c %s '._quote($path), auto_die => 0);
-  die 'Could not read the size of '.$path.' (stat exited '.( $? >> 8 ).')'."\n"
+  die 'Could not read the size of '.$path.' (stat exited '.Rex::Rancher::ExitStatus::exit_code($?).')'."\n"
     unless $? == 0 && defined $out && $out =~ /\A\s*(\d+)\s*\z/;
   return $1;
 }
@@ -739,7 +805,7 @@ sub _remote_size {
 sub _remote_sha256 {
   my ( $path ) = @_;
   my $out = Rex::Commands::Run::run('sha256sum '._quote($path), auto_die => 0);
-  die 'Could not read the sha256 of '.$path.' (sha256sum exited '.( $? >> 8 ).')'."\n"
+  die 'Could not read the sha256 of '.$path.' (sha256sum exited '.Rex::Rancher::ExitStatus::exit_code($?).')'."\n"
     unless $? == 0 && defined $out && $out =~ /\A([0-9a-f]{64})\b/;
   return $1;
 }
@@ -750,7 +816,7 @@ sub _read_chunk {
   my ( $path, $size, $n ) = @_;
   my $out = Rex::Commands::Run::run('dd if='._quote($path).' bs='.$size.' skip='.$n
     .' count=1 iflag=fullblock status=none | base64 -w0', auto_die => 0);
-  die 'Could not read chunk '.$n.' of '.$path.' (exited '.( $? >> 8 ).'). Discard what was'
+  die 'Could not read chunk '.$n.' of '.$path.' (exited '.Rex::Rancher::ExitStatus::exit_code($?).'). Discard what was'
     . ' received: it is not the snapshot.'."\n" unless $? == 0;
   $out //= '';
   $out =~ s/\s+//g;
@@ -830,7 +896,7 @@ sub _upload_dir {
   Rex::Logger::info('Creating '.$dir);
   my $out = Rex::Commands::Run::run('mkdir -p -- '._quote($dist->data_dir).' && umask 077 && mkdir -p -- '
     . _quote($dir), auto_die => 0);
-  die 'Could not create '.$dir.' (exited '.( $? >> 8 ).'). Nothing was uploaded:'."\n"._tail($out)
+  die 'Could not create '.$dir.' (exited '.Rex::Rancher::ExitStatus::exit_code($?).'). Nothing was uploaded:'."\n"._tail($out)
     unless $? == 0;
   return $dir;
 }
@@ -841,7 +907,7 @@ sub _append_chunk {
   my ( $bytes, $path, $n ) = @_;
   my $out = Rex::Commands::Run::run('printf %s '._quote(encode_base64($bytes, ''))
     . ' | base64 -d >> '._quote($path), auto_die => 0);
-  die 'Could not append chunk '.$n.' to '.$path.' (exited '.( $? >> 8 ).'):'."\n"._tail($out)
+  die 'Could not append chunk '.$n.' to '.$path.' (exited '.Rex::Rancher::ExitStatus::exit_code($?).'):'."\n"._tail($out)
     unless $? == 0;
   return;
 }

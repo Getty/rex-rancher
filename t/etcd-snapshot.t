@@ -42,6 +42,9 @@ $SIG{__WARN__} = sub { push @perl_warnings, @_ };
 #   snaps             regular file path => content
 #   links             symlink path => 1
 #   save              code ref ($dist, $name) -> ( $output, $exit ); adds snaps
+#   test_d_exit       exit status of every `test -d` of the snapshot
+#                     directory once the save command ran
+#   find_exit         exit status of every NAME-* listing once the save ran
 #   sha               path => a sha256sum to report instead of the real one
 #   chunk             code ref ($bytes, $n) -> what dd delivers for chunk $n
 #   delete_keeps      the delete command leaves the file
@@ -63,10 +66,19 @@ sub q1 { my ( $w ) = @_; $w =~ s/'/'\\''/g; "'$w'" }
 
     if ( $cmd =~ m{^test -d '([^']+)'\z} ) {
       my $p = $1;
+      return $fail->( $host{test_d_exit} )
+        if $host{test_d_exit} && $p =~ m{/snapshots\z} && grep { /etcd-snapshot save/ } @log;
       return $fail->() unless
         ( $host{etcd} && $p =~ m{\A/var/lib/rancher/(?:rke2|k3s)/server/db/etcd\z} )
         || $host{dirs}{$p}
         || ( $p =~ m{/config\.yaml\.d\z} && grep { m{\A\Q$p\E/} } keys %{$config} );
+      return '';
+    }
+    if ( $cmd =~ m{^test ! -d '([^']+)'\z} ) {
+      my $p = $1;
+      return $fail->( $host{test_d_exit} )
+        if $host{test_d_exit} && grep { /etcd-snapshot save/ } @log;
+      return $fail->() if $host{dirs}{$p};
       return '';
     }
     if ( $cmd =~ m{^test -e '([^']+)'\z} ) {
@@ -83,8 +95,9 @@ sub q1 { my ( $w ) = @_; $w =~ s/'/'\\''/g; "'$w'" }
       return $fail->() unless exists $config->{$1};
       return $config->{$1};
     }
-    if ( $cmd =~ m{^find '([^']+)' -mindepth 1 -maxdepth 1 -type f -name '([^']+)-\*'\z} ) {
+    if ( $cmd =~ m{^find -H '([^']+)' -mindepth 1 -maxdepth 1 -type f -name '([^']+)-\*'\z} ) {
       my ( $d, $prefix ) = ( $1, $2 );
+      return $fail->( $host{find_exit} ) if $host{find_exit} && grep { /etcd-snapshot save/ } @log;
       return join "\n", grep { m{\A\Q$d\E/\Q$prefix\E-[^/]*\z} } sort keys %{$snaps};
     }
     if ( $cmd =~ m{^(rke2|k3s) etcd-snapshot save --etcd-s3=false --name '([^']+)' 2>&1\z} ) {
@@ -215,7 +228,110 @@ for my $dist (qw( rke2 k3s )) {
     like( $@, qr/exited 1/, '  with the exit status' );
     like( $@, qr/FATA failed to save/, '  and the tail of the output' );
     unlike( $@, qr/^line 5$/m, '  only the tail' );
-    is( ran(qr/-type f -name/), 1, '  no listing after it' );
+    is( ran(qr/-type f -name/), 2, '  listed again after it, for the files it left' );
+  };
+
+  subtest "$dist: a failure after the save names the files it left" => sub {
+    my $class = 'Rex::Rancher::Etcd::SnapshotError';
+    my $old   = "$dir/ocp-node1-1700000000";
+    my $err;
+    my $save = sub {
+      my ( %h ) = @_;
+      reset_host( etcd => 1, dirs => { $dir => 1 }, snaps => { $old => 'old' }, %h );
+      $err = eval { save_etcd_snapshot( distribution => $dist, name => 'ocp' ); 1 } ? undef : $@;
+      ok( ref $err && $err->isa($class), '  a SnapshotError' ) or diag $err;
+      ok( !ran(qr/etcd-snapshot delete|^rm /), '  nothing deleted' );
+      return ref $err ? $err : bless {}, 'No::Error';
+    };
+
+    # Two new files.
+    my $e = $save->( save => saves_into( $dir, files => [ 'ocp-node1-2', 'ocp-node1-1' ] ) );
+    ok( eval { $e->paths_known }, 'two new files: paths known' );
+    is_deeply( eval { $e->paths }, [ "$dir/ocp-node1-1", "$dir/ocp-node1-2" ], '  both, not the older one' );
+    is( "$e", "More than one new snapshot file ocp-* in $dir after $dist etcd-snapshot save,"
+      . " so which one this save wrote is unknown: $dir/ocp-node1-1, $dir/ocp-node1-2\n",
+      '  the text as before' );
+
+    # Non-zero exit after the file was written.
+    my $writes_then_fails = sub { saves_into($dir)->(@_); ( "FATA boom\n", 1 ) };
+    $e = $save->( save => $writes_then_fails );
+    ok( eval { $e->paths_known }, 'non-zero exit after writing: paths known' );
+    is_deeply( eval { $e->paths }, [ "$dir/ocp-node1-1765756800" ], '  the written file' );
+    is( "$e", "$dist etcd-snapshot save exited 1, no snapshot taken:\n  FATA boom\n", '  the text as before' );
+
+    # Non-zero exit, nothing written.
+    $e = $save->( save => sub { ( "FATA boom\n", 1 ) } );
+    ok( eval { $e->paths_known }, 'non-zero exit, nothing written: paths known' );
+    is_deeply( eval { $e->paths }, [], '  none' );
+
+    # Exit 0 and no new file: it was written somewhere else.
+    $e = $save->( save => sub { ( "ok\n", 0 ) } );
+    ok( ref $e && !eval { $e->paths_known }, 'exit 0, no new file: paths unknown' );
+    is( eval { $e->paths }, undef, '  undef, not an empty list' );
+    like( "$e", qr/\ANo new snapshot file ocp-\* in \Q$dir\E after/, '  the text as before' );
+
+    # The listing after the save fails itself.
+    for my $case (
+      [ 'find fails'                  => ( find_exit   => 1 ) ],
+      [ 'test -d fails on the channel' => ( test_d_exit => 255 ) ],
+    ) {
+      my ( $what, %h ) = @{$case};
+      $e = $save->( save => saves_into($dir), %h );
+      ok( ref $e && !eval { $e->paths_known }, "$what after the save: paths unknown" );
+      is( eval { $e->paths }, undef, '  undef, not an empty list' );
+      like( "$e", qr/\ACould not list \Q$dir\E \((?:find exited \d+|test -d failed)\)\n\z/, '  naming the listing' );
+
+      $e = $save->( save => $writes_then_fails, %h );
+      ok( ref $e && !eval { $e->paths_known }, "$what after a failed save: paths unknown" );
+      like( "$e", qr/\A$dist etcd-snapshot save exited 1,.*FATA boom/s, '  the failed save stays the message' );
+    }
+
+    # The channel dies while the save runs: it may still be writing.
+    $e = $save->( save => sub { saves_into($dir)->(@_); die "connection lost\n" } );
+    ok( ref $e && !eval { $e->paths_known }, 'run dies during the save: paths unknown' );
+    is( "$e", "connection lost\n", '  its own text' );
+
+    # What the client prints when the server failed: only an error ID, the
+    # reason is in the server's log (k3s v1.37.3+k3s1, pkg/util/apierrors.go).
+    # "another save is running" and a failed upload after the write look alike.
+    my $client = 'time="2026-12-24T09:00:00Z" level=fatal msg="Error: see server log for details:'
+      . ' Internal error occurred: etcd-snapshot error ID 04711"' . "\n";
+    my $text = "$dist etcd-snapshot save exited 1, no snapshot taken:\n  $client";
+    my $new  = "$dir/ocp-node1-1765756800";
+
+    $e = $save->( save => sub { saves_into($dir)->(@_); ( $client, 1 ) } );
+    ok( ref $e && !eval { $e->paths_known }, 'server error ID: paths unknown' );
+    is( eval { $e->paths }, undef, '  undef' );
+    is_deeply( eval { $e->new_files }, [$new], '  new_files names what is new, not the older one' );
+    like( "$e", qr/\A\Q$text\E.*cannot be told.*unknown origin: \Q$new\E\n\z/s,
+      '  the text: as before, then the files and that their origin is unclear' );
+
+    $e = $save->( save => sub { ( $client, 1 ) } );
+    ok( ref $e && !eval { $e->paths_known }, 'server error ID, nothing new: paths unknown' );
+    is_deeply( eval { $e->new_files }, [], '  new_files empty' );
+    like( "$e", qr/No new ocp-\* file in \Q$dir\E was listed/, '  said so' );
+
+    $e = $save->( save => sub { saves_into($dir)->(@_); ( $client, 1 ) }, find_exit => 1 );
+    ok( ref $e && !eval { $e->paths_known }, 'server error ID, listing fails: paths unknown' );
+    is( eval { $e->new_files }, undef, '  new_files undef' );
+    like( "$e", qr/\A\Q$text\E.*could not be listed/s, '  said so' );
+
+    # new_files in the other failures after the save.
+    $e = $save->( save => saves_into( $dir, files => [ 'ocp-node1-1', 'ocp-node1-2' ] ) );
+    is_deeply( eval { $e->new_files }, [ "$dir/ocp-node1-1", "$dir/ocp-node1-2" ], 'two new files: new_files' );
+    $e = $save->( save => $writes_then_fails );
+    is_deeply( eval { $e->new_files }, [$new], 'non-zero exit, no error ID: new_files' );
+    $e = $save->( save => sub { ( "ok\n", 0 ) } );
+    is_deeply( eval { $e->new_files }, [], 'exit 0, no new file: new_files empty' );
+    $e = $save->( save => saves_into($dir), find_exit => 1 );
+    is( eval { $e->new_files }, undef, 'listing fails: new_files undef' );
+    $e = $save->( save => sub { die "connection lost\n" } );
+    is( eval { $e->new_files }, undef, 'run dies: new_files undef' );
+
+    # A failure before the save is no SnapshotError: nothing was written.
+    reset_host();
+    ok( !eval { save_etcd_snapshot( distribution => $dist, name => 'ocp' ); 1 } && !ref $@,
+      'refused before the save: a plain string' );
   };
 
   subtest "$dist: etcd-snapshot-dir from config.yaml" => sub {

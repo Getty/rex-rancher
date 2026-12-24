@@ -11,6 +11,7 @@ use Rex::Commands::Fs;
 use Rex::Commands::Run;
 use Rex::Logger;
 use Rex::Rancher::Distribution;
+use Rex::Rancher::ExitStatus ();
 use Rex::Rancher::Options;
 use Rex::Rancher::Uninstall ();
 use Socket qw( AF_INET6 inet_pton );
@@ -1121,7 +1122,7 @@ sub stop_server {
   # which fails on a host without ip6tables); whether the server is down is
   # the service state below (k128).
   my $out  = run $dist->_shell_quote($path) . ' 2>&1', auto_die => 0;
-  my $exit = $? >> 8;
+  my $exit = Rex::Rancher::ExitStatus::exit_code($?);
 
   if (my $state = $dist->service_running) {
     die "$service is still $state after $script (exited $exit):\n" . _tail($out);

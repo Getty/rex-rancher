@@ -5,6 +5,7 @@ our $VERSION = '0.005';
 use v5.14.4;
 use warnings;
 
+use Rex::Rancher::ExitStatus ();
 use Rex::Commands::Run ();
 use Rex::Logger ();
 use Rex::Rancher::Distribution;
@@ -186,7 +187,7 @@ sub _probe_cilium_residue {
   # auto_die => 0: the probe ends in `true`, so a non-zero exit means it did
   # not run; the callers say so, it is not mistaken for a clean host.
   my $out = Rex::Commands::Run::run($self->cilium_residue_probe_cmd, auto_die => 0);
-  my $exit = $? >> 8;
+  my $exit = Rex::Rancher::ExitStatus::exit_code($?);
   return ( $exit, $self->cilium_residue_in($out) );
 }
 
@@ -527,7 +528,7 @@ sub uninstall_node {
   Rex::Commands::Run::run($self->uninstall_cmd,
     sub { my ( $out, $err ) = @_; $stdout = $out // ''; $stderr = $err // ''; return $out },
     auto_die => 0);
-  my $exit = $? >> 8;
+  my $exit = Rex::Rancher::ExitStatus::exit_code($?);
   Rex::Logger::info($_, 'warn') for $self->uninstall_warnings($stdout, $stderr);
   my $failure = $self->uninstall_failure($exit, $stderr);
   die $failure if defined $failure;

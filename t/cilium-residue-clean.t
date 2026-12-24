@@ -156,7 +156,7 @@ case "$1 $2" in
     n=0; [ -e "$STUB_DIR/trees" ] && read n < "$STUB_DIR/trees"
     n=$((n + 1)); echo $n > "$STUB_DIR/trees"
     f="$STUB_DIR/tree-$n"; [ -e "$f" ] || f="$STUB_DIR/tree-after"
-    [ -e "$f" ] && while IFS= read -r l; do printf "%s\n" "$l"; done < "$f"
+    [ -e "$f" ] && while IFS= read -r l; do echo "$l"; done < "$f"
     exit 0;;
   "cgroup detach")
     e=0; [ -e "$STUB_DIR/detach-exit" ] && read e < "$STUB_DIR/detach-exit"

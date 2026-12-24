@@ -5,6 +5,7 @@ our $VERSION = '0.005';
 use v5.14.4;
 use Moo;
 use Module::Runtime qw( use_module );
+use Rex::Rancher::ExitStatus ();
 use Rex::Commands::File ();
 use Rex::Commands::Run ();
 use Rex::Logger ();
@@ -1170,7 +1171,7 @@ sub _server_config_files {
   return @files unless $? == 0;
   my $out = Rex::Commands::Run::run('find '.$self->_shell_quote($dropins)
     .' -mindepth 1 -maxdepth 1 ! -type d', auto_die => 0);
-  die $unknown->("Could not list $dropins (find exited ".($? >> 8).")")
+  die $unknown->("Could not list $dropins (find exited ".Rex::Rancher::ExitStatus::exit_code($?).")")
     unless $? == 0;
   push @files, sort grep { /\.ya?ml\z/i } split /\n/, $out // '';
   return @files;
@@ -1180,7 +1181,7 @@ sub _read_server_config {
   my ( $self, $file, $unknown ) = @_;
   $unknown //= sub { $self->_cluster_cidr_unknown(@_) };
   my $content = Rex::Commands::Run::run('cat '.$self->_shell_quote($file), auto_die => 0);
-  die $unknown->("Could not read $file (cat exited ".($? >> 8).")")
+  die $unknown->("Could not read $file (cat exited ".Rex::Rancher::ExitStatus::exit_code($?).")")
     unless $? == 0;
   # Repeated keys are allowed, the last one wins, as in the distributions.
   # Never the parser's message: it quotes the line, which may be the token's.

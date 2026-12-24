@@ -313,7 +313,8 @@ sub machine_has_residue {
 
 # Runs the line under /bin/sh -e with a PATH of nothing but stubs. A stub body
 # gets $STUB_LOG (one line per call: name and args) and $STUB_DIR. Real tools
-# the logic needs (grep, sed) are linked in by name.
+# the logic needs (grep, sed, printf) are linked in by name. printf is one of
+# them: not every /bin/sh has it built in (OpenBSD's ksh does not).
 sub run_uninstall { run_line( $cmd, @_ ) }
 
 # The same for another line (k85: one built by Local::Uninstall).
@@ -326,7 +327,7 @@ sub run_line {
   my $dir = tempdir( CLEANUP => 1 );
   my $bin = "$dir/bin";
   mkdir $bin or die "$bin: $!";
-  for my $real (qw( grep sed )) {
+  for my $real (qw( grep sed printf )) {
     my ( $path ) = grep { -x } map { "$_/$real" } qw( /usr/bin /bin );
     symlink $path, "$bin/$real" if $path;
   }

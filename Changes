@@ -1,6 +1,24 @@
 Revision history for Rex-Rancher
 
 {{$NEXT}}
+  - save_etcd_snapshot that fails once the save command was sent dies with a
+    Rex::Rancher::Etcd::SnapshotError: it stringifies to the error text, and
+    new_files is an arrayref of the NAME-* files that are new in the
+    snapshot directory, undef only when it could not be listed. paths is what
+    of them is attributed to this save, undef (paths_known false) when that
+    cannot be told: the listing failed, the connection died during the save,
+    the server gave only an "etcd-snapshot error ID" (another running save
+    looks the same), or the command exited 0 with no new file. Both are what
+    one listing showed: check before deleting. Nothing is deleted.
+  - A symlinked etcd snapshot directory is listed.
+  - Exit codes are read on every connection type: on local, OpenSSH and
+    Net::SSH2 connections uninstall_node dies on a failed uninstall, a Cilium
+    probe that did not run is reported instead of taken for a clean host,
+    reset_etcd_cluster recognises a timeout, delete_etcd_snapshot and
+    stop_server warn about a command that failed, and error messages name the
+    exit code.
+  - The tests of the uninstall and Cilium cleanup lines run where /bin/sh
+    has no builtin printf (OpenBSD).
   - Etcd restore, step by step (Rex::Rancher::Etcd, "Restore" in its POD
     gives the order across servers): upload_etcd_snapshot puts a snapshot
     from a filehandle or code ref into the snapshot directory over the exec
