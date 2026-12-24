@@ -1,0 +1,19 @@
+---
+class: standard
+completed: 2026-12-24T13:44:00Z
+created: 2026-12-24T12:36:27Z
+id: 135
+priority: low
+started: 2026-12-24T12:47:56Z
+status: done
+title: config.yaml.d as a broken or cyclic symlink is read as empty
+updated: 2026-12-24T13:44:00Z
+---
+
+When `config.yaml.d` is a symlink whose target is missing, or part of a symlink loop, `test -d` is false and the drop-ins are left out without a message. The settings then look unset.
+
+Wanted: a warning that names the path. A directory that does not exist stays silent.
+
+Done when: a test with a real shell covers a missing directory (silent), a broken link and a loop (warning).
+
+Uncommitted in worktree nacht: warning with the path for a dangling or cyclic config.yaml.d link, missing directory silent. t/symlink-config-shell.t red before, suite green (1972).
