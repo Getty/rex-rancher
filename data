@@ -1,0 +1,17 @@
+---
+class: standard
+completed: 2026-12-24T13:44:09Z
+created: 2026-12-24T12:46:43Z
+id: 136
+priority: low
+started: 2026-12-24T12:48:04Z
+status: done
+title: 'Restart check: quote the watched paths and notice a failed find'
+updated: 2026-12-24T13:44:09Z
+---
+
+`_restart_reasons_for` in Rex::Rancher::Distribution puts the watched paths into the command without `_shell_quote`: a single quote in a path gives a shell syntax error and silently no reasons. The exit status of find is not checked either, so a find that fails altogether looks like "nothing changed".
+
+Wanted: paths quoted like the drop-in list, and a warning when find did not run. A watched path that does not exist stays silent.
+
+Uncommitted in worktree nacht: watched paths quoted, warning when find did not run ("/" as last start point shows that it did). Red before, suite green.
