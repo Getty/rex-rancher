@@ -1,0 +1,17 @@
+---
+claimed_at: 2026-12-24T12:46:36Z
+claimed_by: fleet-worker
+class: standard
+completed: 2026-12-24T12:46:36Z
+created: 2026-12-24T08:46:14Z
+id: 134
+priority: medium
+started: 2026-12-24T11:14:20Z
+status: done
+title: 'config.yaml.d as a symlink: drop-ins are not read'
+updated: 2026-12-24T12:46:36Z
+---
+
+Distribution.pm (around 1172) lists config.yaml.d with find without -H. When the directory is a symlink, find does not enter it and every drop-in is missed without a word. Use find -H, test with a real shell and a symlinked directory.
+
+2026-12-24 11:14 Done in worktree nacht, uncommitted: find -H for config.yaml.d and the restart watch; t/symlink-config-shell.t red before, suite green.
