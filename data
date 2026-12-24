@@ -1,0 +1,26 @@
+---
+claimed_at: 2026-12-24T08:56:55Z
+claimed_by: rex-rancher-worker
+class: standard
+completed: 2026-12-24T08:56:55Z
+created: 2026-12-16T02:08:09Z
+id: 130
+priority: medium
+started: 2026-12-24T08:24:55Z
+status: done
+tags:
+- etcd
+- snapshot
+- escalated-from:kubernetes-ocp#483
+title: 'save_etcd_snapshot: a save that fails after writing leaves snapshot files
+  the caller cannot name'
+updated: 2026-12-24T08:56:55Z
+---
+
+Found 2026-12-16 by kubernetes-ocp k483 (OCP etcd snapshot, which must leave no plaintext snapshot on the host). When Rex::Rancher::Etcd::save_etcd_snapshot fails after the save command already ran -- more than one new file, or a non-zero exit after it wrote one -- the files stay in the snapshot dir and their paths appear only in the error text. A caller that must remove every copy cannot do so reliably. Options: return or carry the paths in a structured error (an exception object with ->paths), or delete what the failed save wrote before dying. Done: a failed save either leaves nothing behind or hands the caller the exact paths; t/ covers both shapes.
+
+Umgesetzt im Worktree .claude/worktrees/nacht (Branch nacht-2026-12-24, uncommittet): Rex::Rancher::Etcd::SnapshotError mit ->paths/->paths_known, nichts wird gelöscht. prove -j4 -lr t/ grün (54 Dateien). Ungetestet am echten Host. Offen für kubernetes-ocp (Karte dort, vom Koordinator anzulegen): share/Rexfile etcd_snapshot muss den SnapshotError auswerten (paths löschen/melden, undef = unbekannt) und Rex::Rancher pinnen.
+
+Review-Nacharbeit: find -H (symlinktes Snapshot-Verzeichnis), POD/Changes zu paths abgeschwächt, 'snapshot save already in progress' => paths undef. Volle Suite grün, Worktree nacht uncommittet.
+
+2026-12-24 08:52 Fehler-ID statt 'already in progress': paths undef, neues Attribut new_files; volle Suite grün, Worktree nacht uncommittet.
