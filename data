@@ -1,0 +1,16 @@
+{"action":"create","agent":"Torsten Raudssus","detail":"backlog","task_id":134,"ts":"2026-12-24T08:46:14Z"}
+{"action":"edit","agent":"rex-rancher-worker","detail":"review","task_id":130,"ts":"2026-12-24T08:52:48Z"}
+{"action":"move","agent":"rex-rancher-worker","detail":"done","task_id":130,"ts":"2026-12-24T08:56:55Z"}
+{"action":"move","agent":"Torsten Raudssus","detail":"done","task_id":131,"ts":"2026-12-24T08:57:04Z"}
+{"action":"move","agent":"Torsten Raudssus","detail":"done","task_id":133,"ts":"2026-12-24T08:57:13Z"}
+{"action":"move","agent":"fleet-worker","detail":"review","task_id":134,"ts":"2026-12-24T11:14:20Z"}
+{"action":"edit","agent":"fleet-worker","detail":"review","task_id":134,"ts":"2026-12-24T11:14:27Z"}
+{"action":"create","agent":"Torsten Raudssus","detail":"backlog","task_id":135,"ts":"2026-12-24T12:36:27Z"}
+{"action":"move","agent":"fleet-worker","detail":"done","task_id":134,"ts":"2026-12-24T12:46:36Z"}
+{"action":"create","agent":"Torsten Raudssus","detail":"backlog","task_id":136,"ts":"2026-12-24T12:46:43Z"}
+{"action":"move","agent":"fleet-worker","detail":"in-progress","task_id":135,"ts":"2026-12-24T12:47:57Z"}
+{"action":"move","agent":"fleet-worker","detail":"in-progress","task_id":136,"ts":"2026-12-24T12:48:04Z"}
+{"action":"handoff","agent":"fleet-worker","detail":"review","task_id":135,"ts":"2026-12-24T13:17:25Z"}
+{"action":"handoff","agent":"fleet-worker","detail":"review","task_id":136,"ts":"2026-12-24T13:17:32Z"}
+{"action":"move","agent":"Torsten Raudssus","detail":"done","task_id":135,"ts":"2026-12-24T13:44:00Z"}
+{"action":"move","agent":"Torsten Raudssus","detail":"done","task_id":136,"ts":"2026-12-24T13:44:09Z"}
