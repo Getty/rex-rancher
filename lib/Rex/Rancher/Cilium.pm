@@ -1,7 +1,7 @@
 # ABSTRACT: Cilium CNI installation for Rancher Kubernetes distributions
 
 package Rex::Rancher::Cilium;
-our $VERSION = '0.005';
+our $VERSION = '0.006';
 use v5.14.4;
 use warnings;
 

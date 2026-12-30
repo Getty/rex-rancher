@@ -1,7 +1,7 @@
 # ABSTRACT: RKE2: paths, services and installer of the default distribution
 
 package Rex::Rancher::Distribution::RKE2;
-our $VERSION = '0.005';
+our $VERSION = '0.006';
 use v5.14.4;
 use Moo;
 use JSON::MaybeXS;

@@ -1,7 +1,7 @@
 # ABSTRACT: Save, fetch and delete RKE2/K3s etcd snapshots, and restore one into a cluster
 
 package Rex::Rancher::Etcd;
-our $VERSION = '0.005';
+our $VERSION = '0.006';
 use v5.14.4;
 use warnings;
 

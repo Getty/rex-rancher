@@ -1,7 +1,7 @@
 # ABSTRACT: Exception of a failed etcd snapshot save, with the files it left on the host
 
 package Rex::Rancher::Etcd::SnapshotError;
-our $VERSION = '0.005';
+our $VERSION = '0.006';
 use v5.14.4;
 use Moo;
 use namespace::autoclean;
