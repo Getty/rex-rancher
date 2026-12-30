@@ -1,6 +1,6 @@
 Revision history for Rex-Rancher
 
-{{$NEXT}}
+0.005     2026-12-30 04:28:14Z
   - save_etcd_snapshot that fails once the save command was sent dies with a
     Rex::Rancher::Etcd::SnapshotError: it stringifies to the error text, and
     new_files is an arrayref of the NAME-* files that are new in the
